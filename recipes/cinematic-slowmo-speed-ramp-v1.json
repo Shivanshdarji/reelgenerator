@@ -91,7 +91,11 @@
   "effects": {
     "hook": [{ "primitive": "punch_zoom", "params": { "start_scale": 1.0, "end_scale": 1.1 } }],
     "drop": [{ "primitive": "flash_cut", "params": { "duration_sec": 0.12, "intensity": 0.6 } }],
-    "body": [],
+    "body": [
+      { "primitive": "drift_pan", "params": { "direction": "left" } },
+      { "primitive": "drift_pan", "params": { "direction": "right" } },
+      { "primitive": "punch_pull", "params": { "start_scale": 1.08, "end_scale": 1.0 } }
+    ],
     "photo_default": [{ "primitive": "ken_burns", "params": { "zoom_end": 1.14 } }]
   },
   "grade": {

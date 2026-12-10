@@ -71,7 +71,9 @@
   },
   "transition_set": [
     { "type": "xfade", "name": "zoomin", "duration_sec": 0.16 },
-    { "type": "primitive", "name": "flash_cut", "params": { "duration_sec": 0.14, "intensity": 0.9 } }
+    { "type": "primitive", "name": "flash_cut", "params": { "duration_sec": 0.14, "intensity": 0.9 } },
+    { "type": "primitive", "name": "zoom_through", "params": { "duration_sec": 0.24 } },
+    { "type": "primitive", "name": "glitch_cut", "params": { "duration_sec": 0.14 } }
   ],
   "effects": {
     "hook": [{ "primitive": "punch_zoom", "params": { "start_scale": 1.0, "end_scale": 1.15 } }],
@@ -79,7 +81,11 @@
       { "primitive": "flash_cut", "params": { "duration_sec": 0.14, "intensity": 0.85 } },
       { "primitive": "whip_shake", "params": { "amplitude_px": 16, "duration_sec": 0.25 } }
     ],
-    "body": [],
+    "body": [
+      { "primitive": "drift_pan", "params": { "direction": "left" } },
+      { "primitive": "punch_zoom", "params": { "start_scale": 1.0, "end_scale": 1.06 } },
+      { "primitive": "soft_fade", "params": { "fade_in_sec": 0.12 } }
+    ],
     "photo_default": [{ "primitive": "ken_burns", "params": { "zoom_end": 1.14 } }]
   },
   "grade": {

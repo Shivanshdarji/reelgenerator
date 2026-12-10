@@ -70,7 +70,9 @@
     { "type": "xfade", "name": "slideright", "duration_sec": 0.16 },
     { "type": "xfade", "name": "circleopen", "duration_sec": 0.18 },
     { "type": "xfade", "name": "radial", "duration_sec": 0.16 },
-    { "type": "xfade", "name": "zoomin", "duration_sec": 0.16 }
+    { "type": "xfade", "name": "zoomin", "duration_sec": 0.16 },
+    { "type": "primitive", "name": "zoom_through", "params": { "duration_sec": 0.22 } },
+    { "type": "primitive", "name": "whip_blur", "params": { "duration_sec": 0.18 } }
   ],
   "effects": {
     "hook": [{ "primitive": "punch_zoom", "params": { "start_scale": 1.0, "end_scale": 1.14 } }],
@@ -78,7 +80,11 @@
       { "primitive": "glitch_rgb", "params": { "shift_px": 8, "duration_sec": 0.2 } },
       { "primitive": "whip_shake", "params": { "amplitude_px": 14, "duration_sec": 0.22 } }
     ],
-    "body": [],
+    "body": [
+      { "primitive": "punch_zoom", "params": { "start_scale": 1.0, "end_scale": 1.06 } },
+      { "primitive": "punch_pull", "params": { "start_scale": 1.08, "end_scale": 1.0 } },
+      { "primitive": "drift_pan", "params": { "direction": "right" } }
+    ],
     "photo_default": [{ "primitive": "ken_burns", "params": { "zoom_end": 1.15 } }]
   },
   "grade": {

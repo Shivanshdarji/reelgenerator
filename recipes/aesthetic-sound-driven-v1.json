@@ -60,12 +60,18 @@
   },
   "transition_set": [
     { "type": "xfade", "name": "fade", "duration_sec": 0.28 },
-    { "type": "xfade", "name": "smoothright", "duration_sec": 0.25 }
+    { "type": "xfade", "name": "smoothright", "duration_sec": 0.25 },
+    { "type": "primitive", "name": "parallax_slide", "params": { "duration_sec": 0.3 } },
+    { "type": "primitive", "name": "luma_wipe", "params": { "duration_sec": 0.28 } }
   ],
   "effects": {
-    "hook": [],
-    "drop": [],
-    "body": [],
+    "hook": [{ "primitive": "soft_fade", "params": { "fade_in_sec": 0.22 } }],
+    "drop": [{ "primitive": "beat_pump", "params": { "duration_sec": 0.18, "sat_boost": 0.3 } }],
+    "body": [
+      { "primitive": "drift_pan", "params": { "direction": "left" } },
+      { "primitive": "drift_pan", "params": { "direction": "right" } },
+      { "primitive": "soft_fade", "params": { "fade_in_sec": 0.14 } }
+    ],
     "photo_default": [{ "primitive": "ken_burns", "params": { "zoom_end": 1.09 } }]
   },
   "grade": {

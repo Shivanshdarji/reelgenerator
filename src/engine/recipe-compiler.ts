@@ -1,7 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { buildAnimatedCaptionAss, pickCaptionAnimation } from "./animated-captions";
 import { buildRecipeAssSubtitles } from "./ass-captions";
-import { getEncodeSettings } from "./encode-config";
+import { getEncodeSettings, getIntermediateEncodeSettings } from "./encode-config";
+import { colorLookToLutPreset, writeCubeLut } from "./lut-generator";
 import { normalizeMediaInput, runFfmpegCommand } from "./normalizer";
 import {
   buildAudioMixGraph,
@@ -10,6 +12,7 @@ import {
   PRIMITIVE_REGISTRY,
 } from "./primitives";
 import type { Recipe } from "./recipe-schema";
+import { planSfxEvents, synthesizeSfxEvent } from "./sfx-synthesizer";
 import type { PlannedReelBlueprint } from "./smart-planner";
 
 export interface CompileAndRenderResult {
@@ -38,8 +41,25 @@ export async function compileAndRenderRecipe(params: {
 }): Promise<CompileAndRenderResult> {
   const startedAt = Date.now();
   const cfg = getEncodeSettings();
+  const intCfg = getIntermediateEncodeSettings();
   const { workDir, recipe, blueprint } = params;
   await fs.mkdir(workDir, { recursive: true });
+
+  // ponytail: smart technique selection from recipe personality
+  const cleanBRoll = ["visual_beats_only", "none"].includes(recipe.text_templates.body_caption_source);
+  const BROLL_SPEED = 1.15;
+  const useBRollSpeed = recipe.cut_pattern.mode === "beat-snapped" && recipe.cut_pattern.min_cut_sec < 1.5;
+  const useLensBlur = /cinematic|film|moody|golden/.test(recipe.grade.preset);
+
+  // Precompute actual segment durations accounting for B-roll speed ramp
+  const segDurs = blueprint.slots.map((slot, i) => {
+    if (!useBRollSpeed || i === 0 || i === blueprint.slots.length - 1 || slot.isImage) return slot.durationSec;
+    const hasRamp = recipe.pacing.speed_ramps.some((r) => slot.slotId.startsWith(r.slot_id));
+    return hasRamp ? slot.durationSec : slot.durationSec / BROLL_SPEED;
+  });
+  const captionDuration = useBRollSpeed
+    ? blueprint.totalDurationSec * segDurs.reduce((s, d) => s + d, 0) / blueprint.slots.reduce((s, sl) => s + sl.durationSec, 0)
+    : blueprint.totalDurationSec;
 
   await params.onProgress?.(10, "Normalizing footage (30fps, HDR->SDR, 9:16)...");
 
@@ -137,9 +157,14 @@ export async function compileAndRenderRecipe(params: {
           : `[ramped]settb=AVTB,format=yuv420p[vseg]`
       );
     } else {
+      // B-roll speed ramp: 1.15x on middle non-image segments for beat-snapped recipes
+      const isBRollSpeedSeg = useBRollSpeed && i > 0 && i < blueprint.slots.length - 1 && !slot.isImage;
+      const setPts = isBRollSpeedSeg
+        ? `setpts=(PTS-STARTPTS)/${BROLL_SPEED.toFixed(3)}`
+        : "setpts=PTS-STARTPTS";
       const baseTrim = slot.isImage
         ? `[0:v]trim=duration=${slot.durationSec.toFixed(3)},setpts=PTS-STARTPTS`
-        : `[0:v]trim=start=${slot.inSec.toFixed(3)}:end=${(slot.inSec + slot.durationSec).toFixed(3)},setpts=PTS-STARTPTS`;
+        : `[0:v]trim=start=${slot.inSec.toFixed(3)}:end=${(slot.inSec + slot.durationSec).toFixed(3)},${setPts}`;
       const fullFilter = [baseTrim, fxChain, `fps=${cfg.fps}`, "settb=AVTB", "format=yuv420p"]
         .filter(Boolean)
         .join(",");
@@ -170,11 +195,11 @@ export async function compileAndRenderRecipe(params: {
         "-frames:v",
         String(slot.frames),
         "-c:v",
-        cfg.videoCodec,
+        intCfg.codec,
         "-preset",
-        "veryfast",
+        intCfg.preset,
         "-crf",
-        "18",
+        String(intCfg.crf),
         "-r",
         String(cfg.fps),
         segName,
@@ -187,16 +212,64 @@ export async function compileAndRenderRecipe(params: {
   }
 
   // Step 3: Build final filtergraph script (xfade / concat + grade + ASS captions + audio)
-  const assText = buildRecipeAssSubtitles({
-    recipe,
-    script: blueprint.script,
-    totalDurationSec: blueprint.totalDurationSec,
-    timedWords: params.timedWords,
-  });
+
+  // Generate procedural LUT if recipe has a grade preset but no custom LUT
+  if (!recipe.grade.lut_cube && recipe.grade.preset !== "clean") {
+    const lutPreset = colorLookToLutPreset(recipe.grade.preset);
+    const lutFile = await writeCubeLut(lutPreset, workDir);
+    recipe.grade.lut_cube = lutFile;
+  }
+
+  // Caption restraint — clean B-roll for visual-first recipes, keep captions for narrative/listicle
+  const captionScript: typeof blueprint.script = cleanBRoll
+    ? { ...blueprint.script, scenes: blueprint.script.scenes.map((sc) => ({ ...sc, onScreenText: "" })) }
+    : blueprint.script;
+
+  const animation = pickCaptionAnimation(
+    blueprint.bpm,
+    Boolean(params.timedWords?.length),
+    recipe.caption_style.preset
+  );
+  const useAnimatedCaptions = animation !== "color-wipe" || (params.timedWords && params.timedWords.length >= 3);
+  const assText = useAnimatedCaptions
+    ? buildAnimatedCaptionAss({
+        recipe,
+        script: captionScript,
+        totalDurationSec: captionDuration,
+        timedWords: params.timedWords,
+        bpm: blueprint.bpm,
+      })
+    : buildRecipeAssSubtitles({
+        recipe,
+        script: captionScript,
+        totalDurationSec: captionDuration,
+        timedWords: params.timedWords,
+      });
   const assFile = "captions.ass";
   await fs.writeFile(path.join(workDir, assFile), assText, "utf8");
 
   const xfadeSpecs = recipe.transition_set.filter((t) => t.type === "xfade");
+  // ponytail: pad transition pool to 3+ to avoid monotonous repetition
+  const transPool = xfadeSpecs.length >= 3 ? xfadeSpecs : [
+    ...xfadeSpecs,
+    ...([
+      { type: "xfade" as const, name: "dissolve" as const, duration_sec: 0.4 },
+      { type: "xfade" as const, name: "fade" as const, duration_sec: 0.35 },
+      { type: "xfade" as const, name: "smoothleft" as const, duration_sec: 0.35 },
+    ] satisfies typeof xfadeSpecs).filter(
+      (n) => !xfadeSpecs.some((x) => x.name === n.name)
+    ).slice(0, 3 - xfadeSpecs.length),
+  ];
+  let prevTransName = "";
+  function pickTransition(i: number) {
+    let idx = (i - 1) % transPool.length;
+    if (transPool.length > 1 && transPool[idx].name === prevTransName) {
+      idx = (idx + 1) % transPool.length;
+    }
+    prevTransName = transPool[idx].name;
+    return transPool[idx];
+  }
+
   const avgSegDur =
     blueprint.slots.reduce((s, x) => s + x.durationSec, 0) /
     Math.max(1, blueprint.slots.length);
@@ -205,6 +278,7 @@ export async function compileAndRenderRecipe(params: {
 
   let finalVideoInput = segNames[0];
   let finalVideoDuration = blueprint.totalDurationSec;
+  const actualCutTimes: number[] = [];
   const filterLines: string[] = [];
   const ffmpegArgs: string[] = ["-y", "-v", "error", "-threads", "2"];
 
@@ -219,24 +293,25 @@ export async function compileAndRenderRecipe(params: {
 
     if (segNames.length === 1) {
       filterLines.push(`[vs0]null[vjoined]`);
-      finalVideoDuration = blueprint.slots[0].durationSec;
+      finalVideoDuration = segDurs[0];
     } else if (useXfade) {
       let prevLabel = "vs0";
-      let offset = blueprint.slots[0].durationSec;
+      let offset = segDurs[0];
       for (let i = 1; i < segNames.length; i++) {
-        const spec = xfadeSpecs[(i - 1) % xfadeSpecs.length];
+        const spec = pickTransition(i);
         const transDur = Math.min(
           spec.duration_sec,
-          blueprint.slots[i - 1].durationSec * 0.35,
-          blueprint.slots[i].durationSec * 0.35
+          segDurs[i - 1] * 0.35,
+          segDurs[i] * 0.35
         );
         const xOffset = Math.max(0.05, offset - transDur);
+        actualCutTimes.push(xOffset + transDur / 2);
         const nextLabel = i === segNames.length - 1 ? "vjoined" : `vx${i}`;
         filterLines.push(
           `[${prevLabel}][vs${i}]xfade=transition=${spec.name}:duration=${transDur.toFixed(3)}:offset=${xOffset.toFixed(3)}[${nextLabel}]`
         );
         prevLabel = nextLabel;
-        offset = xOffset + blueprint.slots[i].durationSec;
+        offset = xOffset + segDurs[i];
       }
       finalVideoDuration = Number(offset.toFixed(3));
     } else {
@@ -247,12 +322,13 @@ export async function compileAndRenderRecipe(params: {
     // 4+ segments: pairwise/concat intermediate pass keeps max 2 decoders in RAM (prevents ENOMEM -12)
     if (useXfade) {
       let currentJoined = segNames[0];
-      let currentDur = blueprint.slots[0].durationSec;
+      let currentDur = segDurs[0];
       for (let i = 1; i < segNames.length; i++) {
-        const spec = xfadeSpecs[(i - 1) % xfadeSpecs.length];
-        const nextDur = blueprint.slots[i].durationSec;
+        const spec = pickTransition(i);
+        const nextDur = segDurs[i];
         const transDur = Math.min(spec.duration_sec, currentDur * 0.35, nextDur * 0.35);
         const xOffset = Math.max(0.05, currentDur - transDur);
+        actualCutTimes.push(xOffset + transDur / 2);
         const outPair = `join-${i}.mp4`;
         const pairGraph = `pair-${i}.filtergraph.txt`;
         await fs.writeFile(
@@ -277,11 +353,11 @@ export async function compileAndRenderRecipe(params: {
             "[pv]",
             "-an",
             "-c:v",
-            cfg.videoCodec,
+            intCfg.codec,
             "-preset",
-            "veryfast",
+            intCfg.preset,
             "-crf",
-            "17",
+            String(intCfg.crf),
             "-r",
             String(cfg.fps),
             outPair,
@@ -321,6 +397,15 @@ export async function compileAndRenderRecipe(params: {
 
     ffmpegArgs.push("-i", finalVideoInput);
     filterLines.push(`[0:v]fps=${cfg.fps},settb=AVTB,setsar=1,format=${cfg.pixFmt}[vjoined]`);
+  }
+
+  // Fallback: for concat paths (no xfade), derive cut times from cumulative segment durations
+  if (actualCutTimes.length === 0 && segNames.length > 1) {
+    let acc = 0;
+    for (let ci = 0; ci < segNames.length - 1; ci++) {
+      acc += segDurs[ci];
+      actualCutTimes.push(acc);
+    }
   }
 
   let videoOutLabel = "vjoined";
@@ -387,6 +472,34 @@ export async function compileAndRenderRecipe(params: {
     videoOutLabel = "vdl_out";
   }
 
+  // Lens blur vignette — radial DoF simulation for cinematic/film presets
+  if (useLensBlur) {
+    const maskFile = "lens-mask.pgm";
+    const cx = cfg.width / 2, cy = cfg.height / 2;
+    const innerR = Math.min(cfg.width, cfg.height) * 0.3;
+    const range = Math.min(cfg.width, cfg.height) * 0.2;
+    const hdr = Buffer.from(`P5\n${cfg.width} ${cfg.height}\n255\n`, "ascii");
+    const px = Buffer.alloc(cfg.width * cfg.height);
+    for (let y = 0; y < cfg.height; y++) {
+      for (let x = 0; x < cfg.width; x++) {
+        const d = Math.hypot(x - cx, y - cy);
+        px[y * cfg.width + x] = Math.round(Math.min(1, Math.max(0, (d - innerR) / range)) * 255);
+      }
+    }
+    await fs.writeFile(path.join(workDir, maskFile), Buffer.concat([hdr, px]));
+
+    const maskIdx = nextInputIdx++;
+    ffmpegArgs.push("-stream_loop", "-1", "-i", maskFile);
+    const dofIn = videoOutLabel;
+    filterLines.push(
+      `[${dofIn}]split[_ls][_lb]`,
+      `[_lb]gblur=sigma=4[_lbg]`,
+      `[${maskIdx}:v]format=gray,fps=${cfg.fps},settb=AVTB[_lmask]`,
+      `[_ls][_lbg][_lmask]maskedmerge[_ldof]`
+    );
+    videoOutLabel = "_ldof";
+  }
+
   const gradeExpr = buildGradeFilterFragment(recipe.grade);
   const fontsDirPath = path.resolve(process.cwd(), "fonts");
   let hasCustomFonts = false;
@@ -417,6 +530,22 @@ export async function compileAndRenderRecipe(params: {
       ? `[${videoOutLabel}]${videoChain},format=${cfg.pixFmt}[vout]`
       : `[${videoOutLabel}]format=${cfg.pixFmt}[vout]`
   );
+
+  // Generate SFX events aligned to actual xfade cut midpoints (not blueprint start times)
+  const sfxEvents = planSfxEvents({
+    cutTimingsSec: actualCutTimes,
+    spikesSec: actualCutTimes.filter((_, i) => i % 3 === 0),
+    bpm: blueprint.bpm,
+    totalDurationSec: finalVideoDuration,
+    dropTimestampSec: finalVideoDuration * recipe.cut_pattern.drop_timestamp_ratio,
+  });
+  const sfxPaths: string[] = [];
+  for (let si = 0; si < sfxEvents.length; si++) {
+    const sfxBuf = synthesizeSfxEvent(sfxEvents[si]);
+    const sfxName = `sfx-${si}.wav`;
+    await fs.writeFile(path.join(workDir, sfxName), Buffer.from(sfxBuf));
+    sfxPaths.push(sfxName);
+  }
 
   const hasAudio = Boolean(params.audioPath);
   const audioInputIdx = nextInputIdx++;
@@ -457,6 +586,36 @@ export async function compileAndRenderRecipe(params: {
         musicRules: recipe.music_rules,
       })
     );
+  }
+
+  // Mix SFX into audio (each SFX is a short WAV placed at its event time)
+  if (sfxPaths.length > 0 && hasAudio) {
+    const sfxInputIndices: number[] = [];
+    for (const sfxFile of sfxPaths) {
+      sfxInputIndices.push(nextInputIdx++);
+      ffmpegArgs.push("-i", sfxFile);
+    }
+    // Merge SFX tracks into one, then mix with main audio
+    const sfxLabels = sfxInputIndices.map((idx, i) => {
+      const ev = sfxEvents[i];
+      const label = `sfx${i}`;
+      const gainLinear = Math.pow(10, (ev.gainDb ?? -6) / 20);
+      filterLines.push(
+        `[${idx}:a]adelay=${Math.round(ev.timestampSec * 1000)}|${Math.round(ev.timestampSec * 1000)},volume=${gainLinear.toFixed(2)}[${label}]`
+      );
+      return `[${label}]`;
+    });
+    filterLines.push(
+      `${sfxLabels.join("")}amix=inputs=${sfxLabels.length}:duration=longest:normalize=0[sfx_mix]`
+    );
+    // Re-route: replace [aout] with mixed version
+    const lastAudioLine = filterLines.findIndex((l) => l.includes("[aout]"));
+    if (lastAudioLine >= 0) {
+      filterLines[lastAudioLine] = filterLines[lastAudioLine].replace("[aout]", "[aout_pre]");
+      filterLines.push(
+        `[aout_pre][sfx_mix]amix=inputs=2:duration=first:weights=1 0.35:normalize=0[aout]`
+      );
+    }
   }
 
   const finalGraphText = filterLines.join(";\n");

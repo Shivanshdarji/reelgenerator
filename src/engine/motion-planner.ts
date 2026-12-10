@@ -7,7 +7,7 @@ export type MotionStyle =
   | "split-duo"
   | "polaroid-collage";
 
-export type ColorLook = "clean" | "warm-cafe" | "punchy" | "teal-orange" | "film";
+export type ColorLook = "clean" | "warm-cafe" | "punchy" | "teal-orange" | "film" | "cinematic-warm" | "cinematic-cool" | "moody-desaturated" | "golden-hour";
 export type MotionType = "push" | "pull" | "drift_left" | "drift_right" | "punch";
 export type EntryFx = "none" | "flash" | "punch" | "rgb" | "fade";
 
@@ -70,6 +70,14 @@ export const COLOR_LOOK_FILTERS: Record<ColorLook, string> = {
   "teal-orange":
     "colorbalance=rs=-0.05:gs=-0.01:bs=0.07:rh=0.06:bh=-0.06,eq=contrast=1.10:saturation=1.14",
   film: "eq=contrast=1.06:saturation=0.86:gamma=1.02,vignette=PI/6",
+  "cinematic-warm":
+    "colorbalance=rs=0.03:gs=0.01:bs=-0.03:rh=0.03:bh=-0.03,eq=contrast=1.04:saturation=1.03",
+  "cinematic-cool":
+    "colorbalance=rs=-0.02:gs=0.005:bs=0.03:rh=-0.02:bh=0.02,eq=contrast=1.04:saturation=0.96",
+  "moody-desaturated":
+    "eq=contrast=1.06:saturation=0.82:gamma=0.97",
+  "golden-hour":
+    "colorbalance=rs=0.04:gs=0.02:bs=-0.04:rh=0.03:bh=-0.03,eq=contrast=1.03:saturation=1.08",
 };
 
 export function createSeededRng(seed: number): () => number {

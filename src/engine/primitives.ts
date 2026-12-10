@@ -274,10 +274,9 @@ export function buildGradeFilterFragment(grade: Recipe["grade"]): string {
   const parts: string[] = [];
 
   if (grade.lut_cube) {
+    // LUT handles full grade — skip per-preset colorbalance to avoid double-grading
     parts.push(`lut3d=${grade.lut_cube}`);
-  }
-
-  if (grade.preset === "warm-cafe") {
+  } else if (grade.preset === "warm-cafe") {
     parts.push("colorbalance=rs=0.06:gs=0.02:bs=-0.07:rh=0.06:bh=-0.06");
   } else if (grade.preset === "teal-orange") {
     parts.push("colorbalance=rs=-0.07:gs=0.01:bs=0.09:rh=0.09:gh=0.02:bh=-0.07");
@@ -288,8 +287,11 @@ export function buildGradeFilterFragment(grade: Recipe["grade"]): string {
     parts.push("curves=m='0/0.04 0.5/0.52 1/0.96'");
   }
 
+  // When LUT applied, contrast+saturation already baked in — only mild eq on top
+  const eqContrast = grade.lut_cube ? 1.0 : grade.eq.contrast;
+  const eqSat = grade.lut_cube ? Math.min(grade.eq.saturation, 1.05) : grade.eq.saturation;
   parts.push(
-    `eq=contrast=${grade.eq.contrast.toFixed(2)}:saturation=${grade.eq.saturation.toFixed(2)}:brightness=${grade.eq.brightness.toFixed(2)}`
+    `eq=contrast=${eqContrast.toFixed(2)}:saturation=${eqSat.toFixed(2)}:brightness=${grade.eq.brightness.toFixed(2)}`
   );
 
   if (grade.vignette) {

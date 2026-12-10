@@ -68,6 +68,9 @@ export const KNOWN_TRANSITION_PRIMITIVES = [
   "flash_cut",
   "whip_blur",
   "glitch_cut",
+  "zoom_through",
+  "luma_wipe",
+  "parallax_slide",
 ] as const;
 
 export const RecipeSlotSchema = z
@@ -242,7 +245,7 @@ export const RecipeSchema = z
       })
       .optional(),
     grade: z.object({
-      preset: z.enum(["clean", "warm-cafe", "punchy", "teal-orange", "film"]),
+      preset: z.enum(["clean", "warm-cafe", "punchy", "teal-orange", "film", "cinematic-warm", "cinematic-cool", "moody-desaturated", "golden-hour"]),
       lut_cube: z.string().nullable().default(null),
       eq: z
         .object({

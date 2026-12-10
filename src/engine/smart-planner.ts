@@ -1,6 +1,7 @@
 import path from "node:path";
 import { hammingDistanceHex64, type ScoredMediaAsset } from "./media-scorer";
 import type { Recipe, RecipeSlot } from "./recipe-schema";
+import { buildFlowSlots, optimizeShotFlow } from "./shot-flow";
 import type { CreatorReelScript } from "./types";
 import { string } from "zod";
 
@@ -215,7 +216,7 @@ function cleanFilenamePhrase(filename: string): string {
     .replace(/\d{6,}/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  return cleaned.length >= 3 ? cleaned : "Signature Moment";
+  return cleaned.length >= 3 ? cleaned : "";
 }
 
 export function chooseRecipeForMedia(params: {
@@ -416,7 +417,12 @@ export function planReelFromRecipe(params: {
     let inSec = i === 0 ? asset.bestStartSec : usedWindowCursor.get(asset.index) ?? 0;
     if (!asset.isImage) {
       if (inSec + exactDur > asset.durationSec) {
-        inSec = Math.max(0, asset.durationSec - exactDur);
+        // ponytail: stagger in-point on wrap so reused clips show different footage
+        const usableRange = Math.max(0, asset.durationSec - exactDur);
+        const reuseCount = recentIndices.filter((idx) => idx === asset.index).length;
+        inSec = usableRange > 0.1
+          ? Number(((reuseCount * usableRange * 0.618) % usableRange).toFixed(2))
+          : 0;
       }
       usedWindowCursor.set(
         asset.index,
@@ -452,20 +458,46 @@ export function planReelFromRecipe(params: {
     });
   }
 
-  // Content-grounded hook & captions (zero generic placeholder filler)
+  // Post-assignment: optimize slot ordering for visual flow (keep hook + CTA locked)
+  if (slots.length >= 4) {
+    const flowSlots = buildFlowSlots(
+      slots.map((s) => {
+        const asset = assets.find((a) => a.index === s.assetIndex)!;
+        return asset;
+      })
+    );
+    const reorder = optimizeShotFlow(flowSlots);
+    if (reorder.some((v, i) => v !== i)) {
+      const reorderedSlots = reorder.map((i) => slots[i]);
+      // Recalculate start/end times after reordering
+      let runningTime = 0;
+      for (const slot of reorderedSlots) {
+        slot.startSec = Number(runningTime.toFixed(4));
+        slot.endSec = Number((runningTime + slot.durationSec).toFixed(4));
+        runningTime = slot.endSec;
+      }
+      slots.length = 0;
+      slots.push(...reorderedSlots);
+    }
+  }
+
+  // Content-grounded hook & captions — skip when filenames yield nothing useful
   const topLabel = cleanFilenamePhrase(slots[0].filename);
   const hook =
     userHook?.trim() ||
-    recipe.text_templates.hook_pattern
-      .replace("{action_hook}", `${brandName}: ${topLabel}`)
-      .replace("{brand_handle}", brandName);
+    (topLabel
+      ? recipe.text_templates.hook_pattern
+          .replace("{action_hook}", `${brandName}: ${topLabel}`)
+          .replace("{brand_handle}", brandName)
+      : brandName || "");
 
   const sceneCaptions =
     userCaptions && userCaptions.length > 0
       ? userCaptions
       : slots
         .slice(1, Math.min(4, slots.length))
-        .map((s) => cleanFilenamePhrase(s.filename));
+        .map((s) => cleanFilenamePhrase(s.filename))
+        .filter(Boolean);
 
   const cta =
     userCta?.trim() ||

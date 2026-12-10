@@ -12,6 +12,13 @@ export interface EncodeSettings {
   movflags: "+faststart";
 }
 
+export interface IntermediateEncodeSettings {
+  codec: "libx264";
+  crf: number;
+  preset: string;
+  pixFmt: "yuv420p";
+}
+
 export function getEncodeSettings(): EncodeSettings {
   const envCrf = Number(process.env.REEL_ENCODE_CRF);
   const crf =
@@ -29,5 +36,16 @@ export function getEncodeSettings(): EncodeSettings {
     audioBitrate: "160k",
     audioSampleRate: 48000,
     movflags: "+faststart",
+  };
+}
+
+// ponytail: lossless (CRF 0) intermediates prevent generation loss in multi-pass pipelines
+export function getIntermediateEncodeSettings(): IntermediateEncodeSettings {
+  const useLossless = process.env.REEL_LOSSLESS_INTERMEDIATES !== "false";
+  return {
+    codec: "libx264",
+    crf: useLossless ? 0 : 6,
+    preset: "ultrafast",
+    pixFmt: "yuv420p",
   };
 }
