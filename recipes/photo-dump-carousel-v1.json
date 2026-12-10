@@ -1,0 +1,101 @@
+{
+  "id": "photo-dump-carousel-v1",
+  "name": "Photo Dump Carousel + Sticker Captions",
+  "version": "1.0.0",
+  "lifespan": "seasonal",
+  "last_verified": "2026-12-10",
+  "niche_fit": ["lifestyle", "travel", "food", "cafe", "creator"],
+  "aspect_ratio": "9:16",
+  "resolution": { "width": 1080, "height": 1920, "fps": 30 },
+  "duration": { "min_sec": 8, "max_sec": 18, "target_sec": 12 },
+  "allow_long_hold": false,
+  "max_clip_hold_sec": 1.4,
+  "min_unique_clip_gap": 4,
+  "render_budget_sec": 40,
+  "slots": [
+    {
+      "id": "hook_clip",
+      "kind": "photo",
+      "min_duration_sec": 0.8,
+      "max_duration_sec": 1.4,
+      "selection_rule": "bright_establishing",
+      "required": true
+    },
+    {
+      "id": "photo_2",
+      "kind": "photo",
+      "min_duration_sec": 0.5,
+      "max_duration_sec": 1.2,
+      "selection_rule": "high_sharpness",
+      "required": true
+    },
+    {
+      "id": "photo_3",
+      "kind": "photo",
+      "min_duration_sec": 0.5,
+      "max_duration_sec": 1.2,
+      "selection_rule": "subject_closeup",
+      "required": true
+    },
+    {
+      "id": "photo_4",
+      "kind": "photo",
+      "min_duration_sec": 0.5,
+      "max_duration_sec": 1.2,
+      "selection_rule": "any_unique",
+      "required": false
+    }
+  ],
+  "cut_pattern": {
+    "mode": "fixed",
+    "fixed_interval_sec": 0.85,
+    "snap_tolerance_ms": 40,
+    "drop_timestamp_ratio": 0.5,
+    "min_cut_sec": 0.5,
+    "max_cut_sec": 1.4
+  },
+  "pacing": { "speed_ramps": [], "slow_mo_allow_minterpolate": false },
+  "caption_style": {
+    "engine": "ass",
+    "preset": "sticker-pill",
+    "font_family": "Plus Jakarta Sans",
+    "font_size": 62,
+    "primary_hex": "#FFFFFF",
+    "accent_hex": "#F472B6",
+    "outline_px": 3,
+    "shadow_px": 1,
+    "safe_zone": { "top_px": 260, "bottom_px": 420, "right_px": 150, "left_px": 80 },
+    "min_contrast_ratio": 4.5
+  },
+  "transition_set": [
+    { "type": "xfade", "name": "slideleft", "duration_sec": 0.12 },
+    { "type": "xfade", "name": "fadewhite", "duration_sec": 0.1 }
+  ],
+  "effects": {
+    "hook": [{ "primitive": "ken_burns", "params": { "zoom_end": 1.14 } }],
+    "drop": [{ "primitive": "flash_cut", "params": { "duration_sec": 0.1, "intensity": 0.6 } }],
+    "body": [],
+    "photo_default": [{ "primitive": "ken_burns", "params": { "zoom_end": 1.12 } }]
+  },
+  "grade": {
+    "preset": "warm-cafe",
+    "lut_cube": null,
+    "eq": { "contrast": 1.07, "saturation": 1.14, "brightness": 0.01 },
+    "vignette": true,
+    "grain_strength": 5
+  },
+  "music_rules": {
+    "allow_custom_audio": true,
+    "fallback_builtin_track": "indie-groove",
+    "loudnorm_lufs": -14,
+    "fade_in_sec": 0.1,
+    "fade_out_sec": 1.0,
+    "duck_under_voiceover_db": -10,
+    "export_sound_marker_when_muted": true
+  },
+  "text_templates": {
+    "hook_pattern": "{action_hook} photo dump",
+    "body_caption_source": "visual_beats_only",
+    "cta_pattern": "Save & follow {brand_handle}"
+  }
+}

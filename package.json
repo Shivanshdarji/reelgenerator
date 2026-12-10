@@ -1,0 +1,31 @@
+{
+  "name": "appdice-reel-studio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Standalone 9:16 AI Motion & Beat-Sync Reel Generator SaaS for Content Creators",
+  "scripts": {
+    "dev": "next dev -p 3001",
+    "build": "next build",
+    "start": "next start -p 3001",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "qa": "vitest run tests/qa-harness.test.ts"
+  },
+  "dependencies": {
+    "lucide-react": "^0.500.0",
+    "next": "^15.3.0",
+    "openai": "^7.71.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "zod": "^3.24.4"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.1.0",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  }
+}

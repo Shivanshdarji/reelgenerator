@@ -1,0 +1,166 @@
+{
+  "id": "velocity-action-edit-v1",
+  "name": "Velocity Action & Iris-Cut Edit (Video-85585 style)",
+  "version": "1.0.0",
+  "lifespan": "flash",
+  "last_verified": "2026-12-10",
+  "niche_fit": ["creator", "gaming", "sports", "automotive", "music", "film"],
+  "aspect_ratio": "9:16",
+  "resolution": { "width": 1080, "height": 1920, "fps": 30 },
+  "duration": { "min_sec": 8, "max_sec": 16, "target_sec": 12 },
+  "allow_long_hold": false,
+  "max_clip_hold_sec": 1.85,
+  "min_unique_clip_gap": 3,
+  "render_budget_sec": 48,
+  "slots": [
+    {
+      "id": "hook_clip",
+      "kind": "video_or_photo",
+      "min_duration_sec": 1.4,
+      "max_duration_sec": 1.85,
+      "selection_rule": "highest_score_motion",
+      "required": true
+    },
+    {
+      "id": "velocity_1",
+      "kind": "video_or_photo",
+      "min_duration_sec": 0.3,
+      "max_duration_sec": 0.85,
+      "selection_rule": "high_sharpness",
+      "required": true
+    },
+    {
+      "id": "velocity_2",
+      "kind": "video_or_photo",
+      "min_duration_sec": 0.3,
+      "max_duration_sec": 0.85,
+      "selection_rule": "subject_closeup",
+      "required": true
+    },
+    {
+      "id": "drop_impact",
+      "kind": "video_or_photo",
+      "min_duration_sec": 0.35,
+      "max_duration_sec": 1.1,
+      "selection_rule": "payoff_climax",
+      "required": true
+    },
+    {
+      "id": "outro_hit",
+      "kind": "video_or_photo",
+      "min_duration_sec": 0.35,
+      "max_duration_sec": 1.1,
+      "selection_rule": "any_unique",
+      "required": false
+    }
+  ],
+  "cut_pattern": {
+    "mode": "accelerating",
+    "snap_tolerance_ms": 30,
+    "drop_timestamp_ratio": 0.25,
+    "min_cut_sec": 0.65,
+    "max_cut_sec": 1.75
+  },
+  "pacing": {
+    "speed_ramps": [
+      {
+        "slot_id": "hook_clip",
+        "segments": [
+          { "ratio": 0.65, "speed": 1.0 },
+          { "ratio": 0.35, "speed": 1.6 }
+        ]
+      },
+      {
+        "slot_id": "velocity_1",
+        "segments": [
+          { "ratio": 0.5, "speed": 1.5 },
+          { "ratio": 0.5, "speed": 0.75 }
+        ]
+      }
+    ],
+    "slow_mo_allow_minterpolate": false
+  },
+  "caption_style": {
+    "engine": "ass",
+    "preset": "none",
+    "font_family": "Plus Jakarta Sans",
+    "font_size": 58,
+    "primary_hex": "#FFFFFF",
+    "accent_hex": "#EF4444",
+    "outline_px": 3,
+    "shadow_px": 2,
+    "safe_zone": { "top_px": 260, "bottom_px": 420, "right_px": 150, "left_px": 80 },
+    "min_contrast_ratio": 4.5
+  },
+  "transition_set": [
+    { "type": "xfade", "name": "circleopen", "duration_sec": 0.16 },
+    { "type": "xfade", "name": "fadewhite", "duration_sec": 0.14 },
+    { "type": "xfade", "name": "diagtr", "duration_sec": 0.15 },
+    { "type": "xfade", "name": "zoomin", "duration_sec": 0.14 },
+    { "type": "xfade", "name": "hblur", "duration_sec": 0.14 },
+    { "type": "xfade", "name": "radial", "duration_sec": 0.16 },
+    { "type": "xfade", "name": "squeezeh", "duration_sec": 0.14 },
+    { "type": "xfade", "name": "coverleft", "duration_sec": 0.14 },
+    { "type": "xfade", "name": "fadeblack", "duration_sec": 0.14 },
+    { "type": "xfade", "name": "diagbl", "duration_sec": 0.15 }
+  ],
+  "effects": {
+    "hook": [
+      { "primitive": "soft_fade", "params": { "fade_in_sec": 0.14 } },
+      { "primitive": "echo_trail", "params": { "decay": 0.84, "duration_sec": 0.45 } },
+      { "primitive": "punch_zoom", "params": { "start_scale": 1.0, "end_scale": 1.2 } }
+    ],
+    "drop": [
+      { "primitive": "flash_cut", "params": { "duration_sec": 0.14, "intensity": 0.88 } },
+      { "primitive": "motion_blur_hit", "params": { "radius": 20, "duration_sec": 0.14 } },
+      { "primitive": "whip_shake", "params": { "amplitude_px": 18, "duration_sec": 0.24 } },
+      { "primitive": "glitch_rgb", "params": { "shift_px": 10, "duration_sec": 0.2 } },
+      { "primitive": "beat_pump", "params": { "sat_boost": 0.45, "contrast_boost": 0.15 } }
+    ],
+    "body": [
+      { "primitive": "pip_expand", "params": {} },
+      { "primitive": "motion_blur_hit", "params": { "radius": 18, "duration_sec": 0.13 } },
+      { "primitive": "punch_zoom", "params": { "start_scale": 1.0, "end_scale": 1.18 } },
+      { "primitive": "letterbox_snap", "params": {} },
+      { "primitive": "punch_pull", "params": { "start_scale": 1.18, "end_scale": 1.0 } },
+      { "primitive": "echo_trail", "params": { "decay": 0.86, "duration_sec": 0.4 } },
+      { "primitive": "drift_pan", "params": { "direction": "left" } },
+      { "primitive": "beat_pump", "params": { "sat_boost": 0.4, "contrast_boost": 0.14 } },
+      { "primitive": "drift_pan", "params": { "direction": "right" } },
+      { "primitive": "soft_fade", "params": { "fade_in_sec": 0.12 } }
+    ],
+    "photo_default": [
+      { "primitive": "ken_burns", "params": { "zoom_end": 1.16 } }
+    ]
+  },
+  "dual_layer_overlay": {
+    "enabled": false,
+    "start_ratio": 0.14,
+    "end_ratio": 0.74,
+    "shape": "circle",
+    "fg_scale": 0.64,
+    "border_px": 6,
+    "border_color": "white"
+  },
+  "grade": {
+    "preset": "teal-orange",
+    "lut_cube": null,
+    "eq": { "contrast": 1.15, "saturation": 1.24, "brightness": -0.02 },
+    "vignette": true,
+    "grain_strength": 2
+  },
+  "music_rules": {
+    "allow_custom_audio": true,
+    "fallback_builtin_track": "indie-groove",
+    "loudnorm_lufs": -14,
+    "fade_in_sec": 0.1,
+    "fade_out_sec": 1.0,
+    "duck_under_voiceover_db": -10,
+    "export_sound_marker_when_muted": true
+  },
+  "text_templates": {
+    "hook_pattern": "{action_hook}",
+    "body_caption_source": "none",
+    "cta_pattern": "Follow {brand_handle}"
+  }
+}

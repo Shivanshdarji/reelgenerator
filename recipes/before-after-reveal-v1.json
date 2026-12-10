@@ -1,0 +1,95 @@
+{
+  "id": "before-after-reveal-v1",
+  "name": "Before -> After Reveal",
+  "version": "1.0.0",
+  "lifespan": "evergreen",
+  "last_verified": "2026-12-10",
+  "niche_fit": ["food", "cafe", "design", "fitness", "beauty", "creator"],
+  "aspect_ratio": "9:16",
+  "resolution": { "width": 1080, "height": 1920, "fps": 30 },
+  "duration": { "min_sec": 8, "max_sec": 16, "target_sec": 11 },
+  "allow_long_hold": false,
+  "max_clip_hold_sec": 2.4,
+  "min_unique_clip_gap": 2,
+  "render_budget_sec": 40,
+  "slots": [
+    {
+      "id": "hook_clip",
+      "kind": "video_or_photo",
+      "min_duration_sec": 1.4,
+      "max_duration_sec": 2.2,
+      "selection_rule": "high_sharpness",
+      "required": true
+    },
+    {
+      "id": "process_broll",
+      "kind": "video_or_photo",
+      "min_duration_sec": 0.8,
+      "max_duration_sec": 1.8,
+      "selection_rule": "highest_score_motion",
+      "required": true
+    },
+    {
+      "id": "after_payoff",
+      "kind": "video_or_photo",
+      "min_duration_sec": 1.4,
+      "max_duration_sec": 2.4,
+      "selection_rule": "payoff_climax",
+      "required": true
+    }
+  ],
+  "cut_pattern": {
+    "mode": "beat-snapped",
+    "snap_tolerance_ms": 35,
+    "drop_timestamp_ratio": 0.55,
+    "min_cut_sec": 0.7,
+    "max_cut_sec": 2.3
+  },
+  "pacing": { "speed_ramps": [], "slow_mo_allow_minterpolate": false },
+  "caption_style": {
+    "engine": "ass",
+    "preset": "pop-in",
+    "font_family": "Plus Jakarta Sans",
+    "font_size": 70,
+    "primary_hex": "#FFFFFF",
+    "accent_hex": "#10B981",
+    "outline_px": 4,
+    "shadow_px": 2,
+    "safe_zone": { "top_px": 260, "bottom_px": 420, "right_px": 150, "left_px": 80 },
+    "min_contrast_ratio": 4.5
+  },
+  "transition_set": [
+    { "type": "xfade", "name": "wiperight", "duration_sec": 0.2 },
+    { "type": "primitive", "name": "flash_cut", "params": { "duration_sec": 0.14, "intensity": 0.9 } }
+  ],
+  "effects": {
+    "hook": [{ "primitive": "punch_zoom", "params": { "start_scale": 1.0, "end_scale": 1.1 } }],
+    "drop": [
+      { "primitive": "flash_cut", "params": { "duration_sec": 0.14, "intensity": 0.85 } },
+      { "primitive": "whip_shake", "params": { "amplitude_px": 12, "duration_sec": 0.22 } }
+    ],
+    "body": [],
+    "photo_default": [{ "primitive": "ken_burns", "params": { "zoom_end": 1.12 } }]
+  },
+  "grade": {
+    "preset": "punchy",
+    "lut_cube": null,
+    "eq": { "contrast": 1.12, "saturation": 1.18, "brightness": 0 },
+    "vignette": true,
+    "grain_strength": 0
+  },
+  "music_rules": {
+    "allow_custom_audio": true,
+    "fallback_builtin_track": "indie-groove",
+    "loudnorm_lufs": -14,
+    "fade_in_sec": 0.15,
+    "fade_out_sec": 1.0,
+    "duck_under_voiceover_db": -10,
+    "export_sound_marker_when_muted": true
+  },
+  "text_templates": {
+    "hook_pattern": "Before vs After: {action_hook}",
+    "body_caption_source": "visual_beats_only",
+    "cta_pattern": "Follow {brand_handle} for more reveals"
+  }
+}
