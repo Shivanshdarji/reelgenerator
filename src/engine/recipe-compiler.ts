@@ -64,11 +64,17 @@ export async function compileAndRenderRecipe(params: {
   await params.onProgress?.(10, "Normalizing footage (30fps, HDR->SDR, 9:16)...");
 
   // Step 1: Normalize each unique asset referenced by the blueprint
+  const assetUseCounts = new Map<number, number>();
+  for (const slot of blueprint.slots) {
+    assetUseCounts.set(slot.assetIndex, (assetUseCounts.get(slot.assetIndex) ?? 0) + 1);
+  }
+
   const normalizedByAsset = new Map<number, string>();
   for (const slot of blueprint.slots) {
     if (normalizedByAsset.has(slot.assetIndex)) continue;
     const normName = `norm-${slot.assetIndex}.mp4`;
     const normPath = path.join(workDir, normName);
+    const singleUseVideo = !slot.isImage && (assetUseCounts.get(slot.assetIndex) ?? 0) === 1;
     await normalizeMediaInput({
       inputPath: slot.filePath,
       outputPath: normPath,
@@ -76,6 +82,7 @@ export async function compileAndRenderRecipe(params: {
       isHdr: slot.isHdr,
       cropFocusX: slot.cropFocusX,
       cropFocusY: slot.cropFocusY,
+      seekStartSec: singleUseVideo ? slot.inSec : undefined,
       durationSec: Math.max(4.5, slot.durationSec + 1),
       targetWidth: cfg.width,
       targetHeight: cfg.height,

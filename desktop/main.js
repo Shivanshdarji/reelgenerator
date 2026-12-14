@@ -1,0 +1,334 @@
+const { app, BrowserWindow, dialog, ipcMain } = require("electron");
+const path = require("node:path");
+const os = require("node:os");
+const fs = require("node:fs/promises");
+const crypto = require("node:crypto");
+const { execFile } = require("node:child_process");
+const { promisify } = require("node:util");
+const { autoUpdater } = require("electron-updater");
+
+const execFileAsync = promisify(execFile);
+
+const CLOUD_API_URL = process.env.APPDICE_CLOUD_URL || "http://localhost:3000";
+const APP_VERSION = require("./package.json").version;
+const MEDIA_EXTS = new Set([".mp4", ".mov", ".webm", ".mkv", ".jpg", ".jpeg", ".png", ".webp"]);
+
+let mainWindow = null;
+
+function getStableDeviceId() {
+  const raw = `${os.hostname()}-${os.platform()}-${os.arch()}-${os.userInfo().username}`;
+  return crypto.createHash("sha256").update(raw).digest("hex").slice(0, 24);
+}
+
+function sendUpdateStatus(msg) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("reel:update-status", msg);
+  }
+}
+
+async function scanFolderForMedia(dirPath, collected = [], maxFiles = 30) {
+  if (collected.length >= maxFiles) return collected;
+  const entries = await fs.readdir(dirPath, { withFileTypes: true });
+  for (const entry of entries) {
+    if (collected.length >= maxFiles) break;
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      await scanFolderForMedia(full, collected, maxFiles);
+    } else if (entry.isFile() && MEDIA_EXTS.has(path.extname(entry.name).toLowerCase())) {
+      collected.push(full);
+    }
+  }
+  return collected;
+}
+
+async function probeLocalMedia(filePath) {
+  const stat = await fs.stat(filePath);
+  const ext = path.extname(filePath).toLowerCase();
+  const isImage = [".jpg", ".jpeg", ".png", ".webp"].includes(ext);
+
+  let durationSec = isImage ? 3.5 : 8.0;
+  let width = 1080;
+  let height = 1920;
+  let isHdr = false;
+
+  try {
+    const { stdout } = await execFileAsync("ffprobe", [
+      "-v",
+      "error",
+      "-show_entries",
+      "format=duration:stream=width,height,color_transfer",
+      "-of",
+      "json",
+      filePath,
+    ]);
+    const parsed = JSON.parse(stdout);
+    const vStream = (parsed.streams || []).find((s) => s.width && s.height);
+    if (vStream) {
+      width = Number(vStream.width) || width;
+      height = Number(vStream.height) || height;
+      const tr = String(vStream.color_transfer || "").toLowerCase();
+      isHdr = tr.includes("smpte2084") || tr.includes("arib-std-b67");
+    }
+    if (!isImage && parsed.format?.duration) {
+      durationSec = Math.max(0.5, Number(parsed.format.duration) || durationSec);
+    }
+  } catch {
+    // Fallback defaults if ffprobe isn't in PATH during dev
+  }
+
+  return {
+    filePath,
+    originalName: path.basename(filePath),
+    sizeBytes: stat.size,
+    isImage,
+    durationSec,
+    width,
+    height,
+    isHdr,
+    sharpnessScore: 0.85,
+    motionScore: isImage ? 0.2 : 0.78,
+  };
+}
+
+async function renderBlueprintLocally({ blueprint, localAudioPath, outputPath }) {
+  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), "appdice-local-"));
+  try {
+    const segPaths = [];
+    const slots = Array.isArray(blueprint?.slots) ? blueprint.slots : [];
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i];
+      const segPath = path.join(workDir, `seg-${i}.mp4`);
+      segPaths.push(segPath);
+
+      const dur = Math.max(0.4, Number(slot.durationSec) || 1.2);
+      const inSec = Math.max(0, Number(slot.inSec) || 0);
+      const args = ["-y", "-v", "error", "-threads", "2"];
+
+      if (slot.isImage) {
+        args.push("-loop", "1", "-t", dur.toFixed(3), "-i", slot.filePath);
+      } else {
+        if (inSec > 0) args.push("-ss", inSec.toFixed(3));
+        args.push("-t", dur.toFixed(3), "-i", slot.filePath);
+      }
+
+      args.push(
+        "-vf",
+        "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,setsar=1,format=yuv420p",
+        "-an",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "20",
+        segPath
+      );
+
+      await execFileAsync("ffmpeg", args);
+    }
+
+    const concatFile = path.join(workDir, "concat.txt");
+    await fs.writeFile(
+      concatFile,
+      segPaths.map((p) => `file '${p.replace(/\\/g, "/").replace(/'/g, "'\\''")}'`).join("\n"),
+      "utf8"
+    );
+
+    const finalArgs = ["-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", concatFile];
+    if (localAudioPath) {
+      finalArgs.push("-i", localAudioPath, "-shortest", "-map", "0:v:0", "-map", "1:a:0");
+    } else {
+      finalArgs.push("-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-shortest");
+    }
+    finalArgs.push("-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", outputPath);
+
+    await execFileAsync("ffmpeg", finalArgs);
+  } finally {
+    await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+function setupAutoUpdater() {
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  autoUpdater.on("checking-for-update", () => {
+    sendUpdateStatus("Checking for app updates...");
+  });
+  autoUpdater.on("update-available", (info) => {
+    sendUpdateStatus(`Update v${info.version} found. Downloading in background...`);
+  });
+  autoUpdater.on("update-downloaded", (info) => {
+    sendUpdateStatus(`Update v${info.version} ready. Restart app to install.`);
+  });
+  autoUpdater.on("error", () => {
+    // Silent fallback when offline or no GitHub Release published yet
+  });
+
+  if (app.isPackaged) {
+    autoUpdater.checkForUpdatesAndNotify().catch(() => {});
+  }
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1360,
+    height: 880,
+    backgroundColor: "#09090b",
+    title: "AppDice Reel Studio (Desktop)",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  mainWindow.loadURL(CLOUD_API_URL);
+}
+
+app.whenReady().then(() => {
+  createWindow();
+  setupAutoUpdater();
+
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});
+
+ipcMain.handle("reel:pick-media-files", async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: "Select Local Videos or Photos (4K / 20GB+ supported)",
+    properties: ["openFile", "multiSelections"],
+    filters: [
+      {
+        name: "Media Files",
+        extensions: ["mp4", "mov", "webm", "mkv", "jpg", "jpeg", "png", "webp"],
+      },
+    ],
+  });
+  return result.canceled ? [] : result.filePaths;
+});
+
+ipcMain.handle("reel:pick-media-folder", async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: "Select Footage Folder (20GB+ supported with zero upload)",
+    properties: ["openDirectory"],
+  });
+  if (result.canceled || !result.filePaths[0]) return [];
+  return scanFolderForMedia(result.filePaths[0], [], 30);
+});
+
+ipcMain.handle("reel:pick-audio-file", async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: "Select Custom Music Track",
+    properties: ["openFile"],
+    filters: [{ name: "Audio Files", extensions: ["mp3", "wav", "m4a", "aac"] }],
+  });
+  return result.canceled ? null : result.filePaths[0] || null;
+});
+
+ipcMain.handle("reel:render-local", async (_event, payload) => {
+  const deviceId = getStableDeviceId();
+  const deviceLabel = `${os.hostname()} (${os.platform()})`;
+  const startTime = Date.now();
+  let leaseId = "";
+  let recipeId = payload.recipeId || "auto";
+
+  try {
+    sendUpdateStatus("Scanning local 4K/20GB media metadata...");
+    const assets = await Promise.all(
+      (payload.localVideoPaths || []).map((fp) => probeLocalMedia(fp))
+    );
+
+    sendUpdateStatus("Authorizing with Cloud Control Plane...");
+    const authRes = await fetch(`${CLOUD_API_URL}/api/control/authorize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        licenseKey: payload.licenseKey,
+        deviceId,
+        deviceLabel,
+        appVersion: APP_VERSION,
+        recipeId: payload.recipeId || "auto",
+        style: payload.style || "auto",
+        look: payload.look || "warm-cafe",
+        brandName: payload.brandName || "",
+        hook: payload.hook || "",
+        captions: payload.captions || "",
+        cta: payload.cta || "",
+        accentColor: payload.accentColor || "#10B981",
+        assets,
+      }),
+    });
+
+    const authData = await authRes.json();
+    if (!authRes.ok || !authData.authorized) {
+      if (authData.updateRequired && authData.downloadUrl) {
+        sendUpdateStatus(`Update required (min v${authData.versionPolicy?.minSupportedVersion}).`);
+      }
+      return {
+        ok: false,
+        error: authData.error || `Authorization denied (${authRes.status})`,
+      };
+    }
+
+    leaseId = authData.leaseId;
+    recipeId = authData.recipe?.id || recipeId;
+
+    const outDir = path.join(app.getPath("videos"), "AppDice-Reels");
+    await fs.mkdir(outDir, { recursive: true });
+    const outPath = path.join(outDir, `reel-${Date.now()}.mp4`);
+
+    sendUpdateStatus("Rendering 1080x1920 MP4 locally via FFmpeg demux-seek...");
+    await renderBlueprintLocally({
+      blueprint: authData.blueprint,
+      localAudioPath: payload.localAudioPath || null,
+      outputPath: outPath,
+    });
+
+    await fetch(`${CLOUD_API_URL}/api/control/telemetry`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        licenseKey: payload.licenseKey,
+        deviceId,
+        appVersion: APP_VERSION,
+        leaseId,
+        recipeId,
+        status: "COMPLETED",
+        durationSec: authData.blueprint?.totalDurationSec || 15,
+        renderMs: Date.now() - startTime,
+      }),
+    }).catch(() => {});
+
+    return {
+      ok: true,
+      outputPath: outPath,
+      quota: authData.quota,
+    };
+  } catch (err) {
+    if (leaseId) {
+      await fetch(`${CLOUD_API_URL}/api/control/telemetry`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          licenseKey: payload.licenseKey,
+          deviceId,
+          appVersion: APP_VERSION,
+          leaseId,
+          recipeId,
+          status: "FAILED",
+          errorMessage: err instanceof Error ? err.message : "Local render error",
+        }),
+      }).catch(() => {});
+    }
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Local render failed",
+    };
+  }
+});

@@ -1,0 +1,14 @@
+const { contextBridge, ipcRenderer } = require("electron");
+const pkg = require("./package.json");
+
+contextBridge.exposeInMainWorld("reelDesktop", {
+  isDesktop: true,
+  appVersion: pkg.version,
+  pickMediaFiles: () => ipcRenderer.invoke("reel:pick-media-files"),
+  pickMediaFolder: () => ipcRenderer.invoke("reel:pick-media-folder"),
+  pickAudioFile: () => ipcRenderer.invoke("reel:pick-audio-file"),
+  renderLocalReel: (payload) => ipcRenderer.invoke("reel:render-local", payload),
+  onUpdateStatus: (callback) => {
+    ipcRenderer.on("reel:update-status", (_event, message) => callback(message));
+  },
+});

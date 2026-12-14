@@ -10,6 +10,8 @@ export interface NormalizeInputParams {
   cropFocusX?: number;
   cropFocusY?: number;
   durationSec?: number;
+  /** Optional demux pre-seek start time in seconds for large (20GB+) local video files */
+  seekStartSec?: number;
   /** Render a smaller resolution for fast unit tests if overridden */
   targetWidth?: number;
   targetHeight?: number;
@@ -93,6 +95,14 @@ export async function normalizeMediaInput(
     return;
   }
 
+  const preSeekArgs: string[] = [];
+  if (typeof params.seekStartSec === "number" && params.seekStartSec > 0) {
+    preSeekArgs.push("-ss", params.seekStartSec.toFixed(3));
+  }
+  if (typeof params.durationSec === "number" && params.durationSec > 0) {
+    preSeekArgs.push("-t", (params.durationSec + 0.5).toFixed(3));
+  }
+
   await runFfmpegCommand(
     [
       "-y",
@@ -100,6 +110,7 @@ export async function normalizeMediaInput(
       "error",
       "-threads",
       "2",
+      ...preSeekArgs,
       "-i",
       params.inputPath,
       "-vf",
