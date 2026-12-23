@@ -246,6 +246,24 @@ export function CreatorStudio() {
     }
   }, []);
 
+  // Auto-refresh public template inventory every 10s & on window focus (no app restart needed)
+  useEffect(() => {
+    if (!authUnlocked) return;
+    const onFocus = () => {
+      loadUserBlueprints();
+    };
+    window.addEventListener("focus", onFocus);
+    const interval = setInterval(() => {
+      if (tab === "studio" && studioView === "vibes") {
+        loadUserBlueprints();
+      }
+    }, 10000);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      clearInterval(interval);
+    };
+  }, [authUnlocked, tab, studioView]);
+
   // Poll active render job
   useEffect(() => {
     if (!job) return;
@@ -351,7 +369,7 @@ export function CreatorStudio() {
 
   async function loadUserBlueprints() {
     try {
-      const res = await fetch("/api/blueprints");
+      const res = await fetch("/api/blueprints", { cache: "no-store" });
       if (!res.ok) return;
       const d = await res.json();
       const list = Array.isArray(d?.blueprints) ? d.blueprints : [];
