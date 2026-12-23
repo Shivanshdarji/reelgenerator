@@ -553,9 +553,15 @@ export function CreatorStudio() {
     }
   }
 
+  function cleanLocalPath(val: string): string {
+    return val.trim().replace(/^["']+|["']+$/g, "").trim();
+  }
+
   async function startRender(customSeed?: number) {
+    const cleanFolder = cleanLocalPath(folderPath);
+    const cleanMusic = cleanLocalPath(musicPath);
     if (desktopBridge) {
-      if (!folderPath.trim() && localPaths.length === 0) {
+      if (!cleanFolder && localPaths.length === 0) {
         setError("Select or enter a Footage folder path to render locally.");
         return;
       }
@@ -571,9 +577,9 @@ export function CreatorStudio() {
         const res = await desktopBridge.renderLocalReel({
           licenseKey: licenseKey.trim(),
           localVideoPaths: localPaths,
-          folderPath: folderPath.trim() || undefined,
-          localAudioPath: musicPath.trim() || localAudioPath,
-          builtinTrackId: musicPath.trim() || localAudioPath ? undefined : builtinTrackId,
+          folderPath: cleanFolder || undefined,
+          localAudioPath: cleanMusic || localAudioPath,
+          builtinTrackId: cleanMusic || localAudioPath ? undefined : builtinTrackId,
           brandName,
           hook,
           captions,

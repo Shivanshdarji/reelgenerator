@@ -329,17 +329,19 @@ ipcMain.handle("reel:render-local", async (_event, payload) => {
 
   try {
     sendUpdateStatus("Scanning local 4K/20GB media metadata...");
+    const cleanStr = (s) => (typeof s === "string" ? s.trim().replace(/^["']+|["']+$/g, "").trim() : "");
     let targetPaths = Array.isArray(payload.localVideoPaths) ? payload.localVideoPaths : [];
-    let resolvedAudioPath = payload.localAudioPath || null;
+    let resolvedAudioPath = cleanStr(payload.localAudioPath) || null;
+    const cleanFolder = cleanStr(payload.folderPath);
 
-    if (targetPaths.length === 0 && payload.folderPath) {
-      targetPaths = await scanFolderForMedia(payload.folderPath, [], 30);
+    if (targetPaths.length === 0 && cleanFolder) {
+      targetPaths = await scanFolderForMedia(cleanFolder, [], 30);
       if (!resolvedAudioPath) {
-        const entries = await fs.readdir(payload.folderPath).catch(() => []);
+        const entries = await fs.readdir(cleanFolder).catch(() => []);
         const audioMatch = entries.find((f) =>
           [".mp3", ".wav", ".m4a", ".aac"].includes(path.extname(f).toLowerCase())
         );
-        if (audioMatch) resolvedAudioPath = path.join(payload.folderPath, audioMatch);
+        if (audioMatch) resolvedAudioPath = path.join(cleanFolder, audioMatch);
       }
     }
 
