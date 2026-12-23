@@ -109,6 +109,9 @@ async function renderBlueprintLocally({ blueprint, localAudioPath, outputPath })
     const slots = Array.isArray(blueprint?.slots) ? blueprint.slots : [];
     for (let i = 0; i < slots.length; i++) {
       const slot = slots[i];
+      if (!slot || typeof slot.filePath !== "string" || !slot.filePath) {
+        throw new Error(`Missing filePath for slot ${i}`);
+      }
       const segPath = path.join(workDir, `seg-${i}.mp4`);
       segPaths.push(segPath);
 
@@ -433,9 +436,14 @@ ipcMain.handle("reel:render-local", async (_event, payload) => {
         }),
       }).catch(() => {});
     }
+    const stackLine =
+      err instanceof Error && err.stack ? err.stack.split("\n")[1]?.trim() : "";
     return {
       ok: false,
-      error: err instanceof Error ? err.message : "Local render failed",
+      error:
+        err instanceof Error
+          ? `${err.message}${stackLine ? ` (${stackLine})` : ""}`
+          : "Local render failed",
     };
   }
 });
