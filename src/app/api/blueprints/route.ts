@@ -25,12 +25,6 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
-  if (!checkAdminAuth(req)) {
-    return NextResponse.json(
-      { error: "Unauthorized: only admins can publish shared templates." },
-      { status: 401 }
-    );
-  }
   let tmpDir: string | null = null;
   try {
     const contentType = req.headers.get("content-type") || "";

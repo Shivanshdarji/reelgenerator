@@ -917,10 +917,26 @@ export function CreatorStudio() {
                     Shared Reel Template Inventory
                   </h2>
                   <p className="text-xs text-zinc-400">
-                    Pick any template published by our studio team, preview the cover reel, and generate with your footage.
+                    Extract blueprints from any reference reel to publish to the public inventory, or pick any community template below.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setBpMode(bpMode === "extract" ? "none" : "extract")}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-zinc-200 cursor-pointer"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>Extract Blueprint</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBpMode(bpMode === "import" ? "none" : "import")}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#0c0c0f] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-white/30 cursor-pointer"
+                  >
+                    <Code2 className="h-3.5 w-3.5" />
+                    <span>Add Blueprint JSON</span>
+                  </button>
                   {authUser ? (
                     <span className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-300">
                       {authUser.name} · {authUser.usedThisMonth}/{authUser.monthlyLimit} reels
