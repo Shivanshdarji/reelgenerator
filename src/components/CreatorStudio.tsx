@@ -1189,6 +1189,7 @@ export function CreatorStudio() {
                             type="button"
                             onClick={() => {
                               setRecipeId(r.id);
+                              setJob(null);
                               setStudioView("editor");
                             }}
                             className="w-full rounded-lg bg-white px-3 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 cursor-pointer"
@@ -1420,52 +1421,76 @@ export function CreatorStudio() {
               {/* Right 9:16 Preview & Output */}
               <div className="lg:col-span-5">
                 <div className="sticky top-20 rounded-xl border border-white/[0.07] bg-[#111114] p-5 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-white">
-                      9:16 Output Preview
-                    </span>
-                    {job && (
-                      <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-[10px] font-mono text-zinc-300">
-                        {job.status} · {job.progress}%
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="mx-auto aspect-[9/16] max-w-[270px] overflow-hidden rounded-2xl border border-white/10 bg-[#09090b] flex items-center justify-center">
-                    {job?.status === "COMPLETED" && job.outputFile ? (
-                      <video
-                        key={job.id}
-                        src={job.outputFile}
-                        controls
-                        playsInline
-                        className="h-full w-full object-cover"
-                      />
-                    ) : job && (job.status === "QUEUED" || job.status === "PROCESSING") ? (
-                      <div className="p-6 text-center space-y-3">
-                        <Loader2 className="mx-auto h-7 w-7 animate-spin text-emerald-400" />
-                        <p className="text-xs font-medium text-white">{job.stage}</p>
-                        <div className="h-1.5 w-44 mx-auto overflow-hidden rounded-full bg-white/10">
-                          <div
-                            className="h-full bg-emerald-400 transition-all duration-300"
-                            style={{ width: `${Math.max(5, job.progress)}%` }}
-                          />
+                  {(() => {
+                    const selectedTemplate = recipes.find((r) => r.id === recipeId);
+                    return (
+                      <>
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-semibold text-white">
+                            {job?.status === "COMPLETED"
+                              ? "Your Generated 9:16 Reel"
+                              : selectedTemplate
+                                ? `Template Preview · ${selectedTemplate.name}`
+                                : "9:16 Output Preview"}
+                          </span>
+                          {job ? (
+                            <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-[10px] font-mono text-zinc-300">
+                              {job.status} · {job.progress}%
+                            </span>
+                          ) : selectedTemplate ? (
+                            <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-mono text-emerald-300">
+                              Reference · {selectedTemplate.target_sec}s
+                            </span>
+                          ) : null}
                         </div>
-                      </div>
-                    ) : job?.status === "FAILED" ? (
-                      <div className="p-6 text-center space-y-2">
-                        <p className="text-xs font-medium text-red-300">Render Failed</p>
-                        <p className="text-[11px] text-zinc-400">{job.errorMessage}</p>
-                      </div>
-                    ) : (
-                      <div className="p-6 text-center space-y-2">
-                        <Film className="mx-auto h-8 w-8 text-zinc-600" />
-                        <p className="text-xs text-zinc-400">
-                          Upload clips and click{" "}
-                          <strong className="text-white">Render 9:16 Reel</strong>
-                        </p>
-                      </div>
-                    )}
-                  </div>
+
+                        <div className="mx-auto aspect-[9/16] max-w-[270px] overflow-hidden rounded-2xl border border-white/10 bg-[#09090b] flex items-center justify-center">
+                          {job?.status === "COMPLETED" && job.outputFile ? (
+                            <video
+                              key={job.id}
+                              src={job.outputFile}
+                              controls
+                              playsInline
+                              className="h-full w-full object-cover"
+                            />
+                          ) : job && (job.status === "QUEUED" || job.status === "PROCESSING") ? (
+                            <div className="p-6 text-center space-y-3">
+                              <Loader2 className="mx-auto h-7 w-7 animate-spin text-emerald-400" />
+                              <p className="text-xs font-medium text-white">{job.stage}</p>
+                              <div className="h-1.5 w-44 mx-auto overflow-hidden rounded-full bg-white/10">
+                                <div
+                                  className="h-full bg-emerald-400 transition-all duration-300"
+                                  style={{ width: `${Math.max(5, job.progress)}%` }}
+                                />
+                              </div>
+                            </div>
+                          ) : job?.status === "FAILED" ? (
+                            <div className="p-6 text-center space-y-2">
+                              <p className="text-xs font-medium text-red-300">Render Failed</p>
+                              <p className="text-[11px] text-zinc-400">{job.errorMessage}</p>
+                            </div>
+                          ) : selectedTemplate?.previewUrl ? (
+                            <video
+                              key={selectedTemplate.id}
+                              src={selectedTemplate.previewUrl}
+                              controls
+                              playsInline
+                              loop
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <div className="p-6 text-center space-y-2">
+                              <Film className="mx-auto h-8 w-8 text-zinc-600" />
+                              <p className="text-xs text-zinc-400">
+                                Select a footage folder and click{" "}
+                                <strong className="text-white">Generate Reel</strong>
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    );
+                  })()}
 
                   {job?.status === "COMPLETED" && job.outputFile && (
                     <div className="space-y-2.5">
