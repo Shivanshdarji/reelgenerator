@@ -373,6 +373,47 @@ async function validateAndTouchDevice(params: {
   return { ok: true, user };
 }
 
+/**
+ * Resolve a Supabase (Google OAuth) access token to a license key. The token is
+ * verified against Supabase itself; first sign-in creates a starter account.
+ */
+export async function resolveSupabaseLicense(
+  accessToken: string,
+  dbPath?: string
+): Promise<string | null> {
+  const url = process.env.SUPABASE_URL?.replace(/\/$/, "");
+  const anonKey = process.env.SUPABASE_ANON_KEY;
+  if (!url || !anonKey) throw new Error("Supabase auth is not configured on the server.");
+
+  const res = await fetch(`${url}/auth/v1/user`, {
+    headers: { apikey: anonKey, Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) return null;
+  const sbUser = (await res.json()) as {
+    email?: string;
+    email_confirmed_at?: string | null;
+    app_metadata?: { providers?: string[] };
+    user_metadata?: { full_name?: string; name?: string };
+  };
+  const email = sbUser.email?.trim().toLowerCase();
+  // Google-verified emails only: an email/password signup could claim someone else's
+  // account by address. app_metadata is server-set, unlike user_metadata.
+  if (!email || !sbUser.email_confirmed_at) return null;
+  if (!sbUser.app_metadata?.providers?.includes("google")) return null;
+
+  const db = await readControlDb(dbPath);
+  const existing = db.users.find((u) => u.email.toLowerCase() === email);
+  if (existing) return existing.licenseKey;
+
+  const created = await createControlledUser({
+    name: sbUser.user_metadata?.full_name || sbUser.user_metadata?.name || email.split("@")[0],
+    email,
+    plan: "starter",
+    dbPath,
+  });
+  return created.licenseKey;
+}
+
 /** Verify license key OR email+password for Auth Gate login without consuming monthly quota. */
 export async function verifyLicenseSession(params: {
   licenseKey?: string;

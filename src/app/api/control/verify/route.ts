@@ -1,12 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyLicenseSession } from "@/engine/control-store";
+import { resolveSupabaseLicense, verifyLicenseSession } from "@/engine/control-store";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+/** Public Supabase config for the Google sign-in button (read at runtime, not baked into the build). */
+export async function GET() {
+  return NextResponse.json({
+    supabaseUrl: process.env.SUPABASE_URL?.replace(/\/$/, "") || null,
+    supabaseAnonKey: process.env.SUPABASE_ANON_KEY || null,
+  });
+}
 
 export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as {
       licenseKey?: string;
+      accessToken?: string;
       email?: string;
       password?: string;
       deviceId?: string;
@@ -14,15 +24,26 @@ export async function POST(req: NextRequest) {
       appVersion?: string;
     };
 
-    if (!body.licenseKey?.trim() && (!body.email?.trim() || !body.password)) {
+    if (!body.licenseKey?.trim() && !body.accessToken && (!body.email?.trim() || !body.password)) {
       return NextResponse.json(
-        { authorized: false, error: "Enter a license key or email & password." },
+        { authorized: false, error: "Sign in with Google or a license key." },
         { status: 400 }
       );
     }
 
+    let licenseKey = body.licenseKey;
+    if (!licenseKey?.trim() && body.accessToken) {
+      licenseKey = (await resolveSupabaseLicense(body.accessToken)) ?? undefined;
+      if (!licenseKey) {
+        return NextResponse.json(
+          { authorized: false, error: "Google sign-in could not be verified." },
+          { status: 401 }
+        );
+      }
+    }
+
     const result = await verifyLicenseSession({
-      licenseKey: body.licenseKey,
+      licenseKey,
       email: body.email,
       password: body.password,
       deviceId: body.deviceId || "web-browser",

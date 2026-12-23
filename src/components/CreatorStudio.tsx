@@ -56,6 +56,23 @@ interface DesktopBridge {
     accentColor: string;
   }) => Promise<{ ok: boolean; outputPath?: string; error?: string; quota?: { used: number; limit: number } }>;
   onUpdateStatus?: (cb: (status: string) => void) => void;
+  googleSignIn?: (opts: { supabaseUrl: string; codeChallenge: string }) => Promise<string>;
+}
+
+const b64url = (bytes: Uint8Array) =>
+  btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+/** Exchange a Supabase PKCE code for an access token (no SDK needed). */
+async function exchangeSupabaseCode(code: string, verifier: string): Promise<string> {
+  const cfg = await fetch("/api/control/verify").then((r) => r.json());
+  const res = await fetch(`${cfg.supabaseUrl}/auth/v1/token?grant_type=pkce`, {
+    method: "POST",
+    headers: { apikey: cfg.supabaseAnonKey, "Content-Type": "application/json" },
+    body: JSON.stringify({ auth_code: code, code_verifier: verifier }),
+  });
+  const tok = await res.json();
+  if (!tok.access_token) throw new Error(tok.error_description || tok.msg || "Google sign-in failed.");
+  return tok.access_token as string;
 }
 
 declare global {
@@ -125,9 +142,7 @@ export function CreatorStudio() {
   const [authChecked, setAuthChecked] = useState(false);
   const [authUnlocked, setAuthUnlocked] = useState(false);
   const [authUser, setAuthUser] = useState<AuthSessionUser | null>(null);
-  const [authMode, setAuthMode] = useState<"license" | "password">("password");
-  const [authEmail, setAuthEmail] = useState("");
-  const [authPassword, setAuthPassword] = useState("");
+  const [authMode, setAuthMode] = useState<"license" | "google">("google");
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -201,7 +216,16 @@ export function CreatorStudio() {
       setLicenseKey(savedKey);
     }
 
-    if (savedKey) {
+    const oauthCode = new URLSearchParams(window.location.search).get("code");
+    const oauthVerifier = window.sessionStorage.getItem("appdice_pkce");
+    if (!savedKey && oauthCode && oauthVerifier) {
+      window.sessionStorage.removeItem("appdice_pkce");
+      window.history.replaceState(null, "", window.location.pathname);
+      exchangeSupabaseCode(oauthCode, oauthVerifier)
+        .then((accessToken) => unlockWith({ accessToken }))
+        .catch((err) => setAuthError(err instanceof Error ? err.message : "Google sign-in failed."))
+        .finally(() => setAuthChecked(true));
+    } else if (savedKey) {
       fetch("/api/control/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -304,50 +328,77 @@ export function CreatorStudio() {
     return () => clearInterval(timer);
   }, [job]);
 
-  async function handleLicenseSignIn(e: React.FormEvent) {
-    e.preventDefault();
-    if (authMode === "license" && !licenseKey.trim()) {
-      setAuthError("Enter your APPDICE license key.");
+  /** POST credentials to /api/control/verify and unlock the studio on success. */
+  async function unlockWith(creds: { licenseKey?: string; accessToken?: string }) {
+    const res = await fetch("/api/control/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...creds,
+        appVersion: window.reelDesktop?.appVersion || "1.0.0",
+        ...(window.reelDesktop ? { deviceLabel: "Desktop App" } : {}),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.authorized) {
+      setAuthError(data.error || "Sign in failed.");
       return;
     }
-    if (authMode === "password" && (!authEmail.trim() || !authPassword)) {
-      setAuthError("Enter your email and password.");
+    const resolvedKey = data.user?.licenseKey || creds.licenseKey?.toUpperCase();
+    if (resolvedKey) {
+      setLicenseKey(resolvedKey);
+      window.localStorage.setItem("appdice_desktop_license", resolvedKey);
+    }
+    window.localStorage.removeItem("appdice_web_demo");
+    setAuthUser(data.user);
+    setAuthUnlocked(true);
+  }
+
+  async function handleLicenseSignIn(e: React.FormEvent) {
+    e.preventDefault();
+    if (!licenseKey.trim()) {
+      setAuthError("Enter your APPDICE license key.");
       return;
     }
     setAuthLoading(true);
     setAuthError(null);
     try {
-      const res = await fetch("/api/control/verify", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          authMode === "license"
-            ? {
-                licenseKey: licenseKey.trim(),
-                appVersion: desktopBridge?.appVersion || "1.0.0",
-              }
-            : {
-                email: authEmail.trim(),
-                password: authPassword,
-                appVersion: desktopBridge?.appVersion || "1.0.0",
-              }
-        ),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.authorized) {
-        setAuthError(data.error || "Sign in failed.");
-        return;
-      }
-      const resolvedKey = data.user?.licenseKey || licenseKey.trim().toUpperCase();
-      if (resolvedKey) {
-        setLicenseKey(resolvedKey);
-        window.localStorage.setItem("appdice_desktop_license", resolvedKey);
-      }
-      window.localStorage.removeItem("appdice_web_demo");
-      setAuthUser(data.user);
-      setAuthUnlocked(true);
+      await unlockWith({ licenseKey: licenseKey.trim() });
     } catch {
       setAuthError("Could not reach Cloud Control Plane.");
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function handleGoogleSignIn() {
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      const cfg = await fetch("/api/control/verify").then((r) => r.json());
+      if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) throw new Error("Google sign-in is not configured yet.");
+      const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
+      const codeChallenge = b64url(
+        new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)))
+      );
+      if (desktopBridge) {
+        // Google refuses OAuth inside Electron windows; the exe opens the system browser.
+        if (!desktopBridge.googleSignIn) throw new Error("Update the desktop app to sign in with Google.");
+        const code = await desktopBridge.googleSignIn({ supabaseUrl: cfg.supabaseUrl, codeChallenge });
+        await unlockWith({ accessToken: await exchangeSupabaseCode(code, verifier) });
+      } else {
+        window.sessionStorage.setItem("appdice_pkce", verifier);
+        const q = new URLSearchParams({
+          provider: "google",
+          redirect_to: `${window.location.origin}/`,
+          code_challenge: codeChallenge,
+          code_challenge_method: "s256",
+        });
+        window.location.href = `${cfg.supabaseUrl}/auth/v1/authorize?${q}`;
+        return;
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Google sign-in failed.");
     } finally {
       setAuthLoading(false);
     }
@@ -773,7 +824,7 @@ export function CreatorStudio() {
             <div>
               <h1 className="text-base font-semibold text-white">AppDice Reel Studio</h1>
               <p className="text-xs text-zinc-400">
-                Sign in with your creator license key to unlock templates
+                Sign in with Google or your creator license key
               </p>
             </div>
           </div>
@@ -787,12 +838,12 @@ export function CreatorStudio() {
           <div className="inline-flex w-full rounded-lg border border-white/10 bg-[#0c0c0f] p-0.5 text-xs">
             <button
               type="button"
-              onClick={() => setAuthMode("password")}
+              onClick={() => setAuthMode("google")}
               className={`flex-1 rounded-md py-1.5 font-medium cursor-pointer ${
-                authMode === "password" ? "bg-white text-zinc-950" : "text-zinc-400"
+                authMode === "google" ? "bg-white text-zinc-950" : "text-zinc-400"
               }`}
             >
-              Email &amp; Password
+              Google
             </button>
             <button
               type="button"
@@ -805,36 +856,25 @@ export function CreatorStudio() {
             </button>
           </div>
 
+          {authMode === "google" ? (
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={authLoading}
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-white px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-50 cursor-pointer"
+            >
+              {authLoading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>
+                {authLoading
+                  ? desktopBridge
+                    ? "Finish signing in in your browser..."
+                    : "Redirecting to Google..."
+                  : "Continue with Google"}
+              </span>
+            </button>
+          ) : (
           <form onSubmit={handleLicenseSignIn} className="space-y-4">
-            {authMode === "password" ? (
-              <>
-                <div>
-                  <label className="mb-1.5 block text-[11px] font-medium text-zinc-400">
-                    Email
-                  </label>
-                  <input
-                    type="email"
-                    value={authEmail}
-                    onChange={(e) => setAuthEmail(e.target.value)}
-                    placeholder="creator@example.com"
-                    className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-emerald-400/50 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1.5 block text-[11px] font-medium text-zinc-400">
-                    Password
-                  </label>
-                  <input
-                    type="password"
-                    value={authPassword}
-                    onChange={(e) => setAuthPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-emerald-400/50 focus:outline-none"
-                  />
-                </div>
-              </>
-            ) : (
-              <div>
+            <div>
                 <label className="mb-1.5 block text-[11px] font-medium text-zinc-400">
                   Creator License Key
                 </label>
@@ -846,7 +886,6 @@ export function CreatorStudio() {
                   className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2.5 font-mono text-xs text-white placeholder:text-zinc-500 focus:border-emerald-400/50 focus:outline-none"
                 />
               </div>
-            )}
 
             <button
               type="submit"
@@ -861,6 +900,7 @@ export function CreatorStudio() {
               <span>{authLoading ? "Verifying..." : "Sign In & Unlock Studio"}</span>
             </button>
           </form>
+          )}
 
           {!desktopBridge &&
             typeof window !== "undefined" &&

@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld("reelDesktop", {
   pickFolderPath: () => ipcRenderer.invoke("reel:pick-folder-path"),
   pickAudioFile: () => ipcRenderer.invoke("reel:pick-audio-file"),
   renderLocalReel: (payload) => ipcRenderer.invoke("reel:render-local", payload),
+  googleSignIn: (opts) => ipcRenderer.invoke("reel:google-sign-in", opts),
   onUpdateStatus: (callback) => {
     ipcRenderer.on("reel:update-status", (_event, message) => callback(message));
   },

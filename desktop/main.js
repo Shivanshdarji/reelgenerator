@@ -1,4 +1,5 @@
-const { app, BrowserWindow, dialog, ipcMain } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
+const http = require("node:http");
 const path = require("node:path");
 const os = require("node:os");
 const fs = require("node:fs/promises");
@@ -208,6 +209,74 @@ app.whenReady().then(() => {
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
+});
+
+// Google sign-in via Supabase: Google blocks OAuth inside embedded windows, so open the
+// system browser and catch the PKCE code on a loopback redirect. Add OAUTH_REDIRECT to
+// Supabase > Auth > URL Configuration > Redirect URLs.
+// ponytail: fixed port, one sign-in at a time; pick a free port if 47615 ever clashes.
+const OAUTH_REDIRECT = "http://127.0.0.1:47615/callback";
+let cancelPendingSignIn = null;
+
+ipcMain.handle("reel:google-sign-in", async (_event, { supabaseUrl, codeChallenge }) => {
+  const base = new URL(supabaseUrl);
+  if (base.protocol !== "https:") throw new Error("Supabase URL must be https.");
+  const authUrl = new URL("/auth/v1/authorize", base);
+  authUrl.search = new URLSearchParams({
+    provider: "google",
+    redirect_to: OAUTH_REDIRECT,
+    code_challenge: codeChallenge,
+    code_challenge_method: "s256",
+  }).toString();
+
+  cancelPendingSignIn?.(); // a retry replaces an abandoned browser tab
+  const code = await new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url, OAUTH_REDIRECT);
+      if (url.pathname !== "/callback") {
+        res.writeHead(404).end();
+        return;
+      }
+      const authCode = url.searchParams.get("code");
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", Connection: "close" });
+      res.end(
+        `<body style="font-family:sans-serif;background:#09090b;color:#eee;padding:40px">` +
+          (authCode
+            ? "Signed in. You can close this tab and return to AppDice Reel Studio."
+            : "Sign-in failed or was cancelled. Return to the app and try again.") +
+          "</body>"
+      );
+      stop();
+      authCode ? resolve(authCode) : reject(new Error("Google sign-in was cancelled."));
+    });
+    // Drop kept-alive sockets too, or a retry's callback can land on this stale listener.
+    const stop = () => {
+      clearTimeout(timer);
+      server.close();
+      server.closeAllConnections();
+    };
+    const timer = setTimeout(() => {
+      stop();
+      reject(new Error("Google sign-in timed out."));
+    }, 5 * 60 * 1000);
+    cancelPendingSignIn = () => {
+      stop();
+      reject(new Error("Google sign-in restarted."));
+    };
+    server.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    server.listen(47615, "127.0.0.1", () => shell.openExternal(authUrl.toString()));
+  }).finally(() => {
+    cancelPendingSignIn = null;
+  });
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  }
+  return code;
 });
 
 ipcMain.handle("reel:pick-media-files", async () => {
