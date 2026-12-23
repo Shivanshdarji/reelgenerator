@@ -14,7 +14,6 @@ COPY --from=ffmpeg-bin /ffprobe /usr/local/bin/ffprobe
 
 ENV FFMPEG_PATH=/usr/local/bin/ffmpeg
 ENV FFPROBE_PATH=/usr/local/bin/ffprobe
-ENV NODE_ENV=production
 ENV PORT=3001
 
 COPY package*.json ./
@@ -22,6 +21,8 @@ RUN npm ci
 
 COPY . .
 RUN npm run build
+
+ENV NODE_ENV=production
 
 EXPOSE 3001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s \
