@@ -4,7 +4,7 @@ import { buildAnimatedCaptionAss, pickCaptionAnimation } from "./animated-captio
 import { buildRecipeAssSubtitles } from "./ass-captions";
 import { getEncodeSettings, getIntermediateEncodeSettings } from "./encode-config";
 import { colorLookToLutPreset, writeCubeLut } from "./lut-generator";
-import { normalizeMediaInput, runFfmpegCommand } from "./normalizer";
+import { normalizeMediaInput, probeNormalizedDuration, runFfmpegCommand } from "./normalizer";
 import {
   buildAudioMixGraph,
   buildGradeFilterFragment,
@@ -65,16 +65,28 @@ export async function compileAndRenderRecipe(params: {
 
   // Step 1: Normalize each unique asset referenced by the blueprint
   const assetUseCounts = new Map<number, number>();
+  const maxEndByAsset = new Map<number, number>();
   for (const slot of blueprint.slots) {
     assetUseCounts.set(slot.assetIndex, (assetUseCounts.get(slot.assetIndex) ?? 0) + 1);
+    const slotEnd = slot.inSec + slot.durationSec;
+    maxEndByAsset.set(
+      slot.assetIndex,
+      Math.max(maxEndByAsset.get(slot.assetIndex) ?? 0, slotEnd)
+    );
   }
 
   const normalizedByAsset = new Map<number, string>();
+  const preSeekedOffsetByAsset = new Map<number, number>();
+  const normDurationByAsset = new Map<number, number>();
   for (const slot of blueprint.slots) {
     if (normalizedByAsset.has(slot.assetIndex)) continue;
     const normName = `norm-${slot.assetIndex}.mp4`;
     const normPath = path.join(workDir, normName);
     const singleUseVideo = !slot.isImage && (assetUseCounts.get(slot.assetIndex) ?? 0) === 1;
+    const seekOffset = singleUseVideo && slot.inSec > 0 ? slot.inSec : 0;
+    const neededDur = singleUseVideo
+      ? Math.max(4.5, slot.durationSec + 1.5)
+      : Math.max(4.5, (maxEndByAsset.get(slot.assetIndex) ?? slot.durationSec) + 1.5);
     await normalizeMediaInput({
       inputPath: slot.filePath,
       outputPath: normPath,
@@ -82,12 +94,15 @@ export async function compileAndRenderRecipe(params: {
       isHdr: slot.isHdr,
       cropFocusX: slot.cropFocusX,
       cropFocusY: slot.cropFocusY,
-      seekStartSec: singleUseVideo ? slot.inSec : undefined,
-      durationSec: Math.max(4.5, slot.durationSec + 1),
+      seekStartSec: seekOffset > 0 ? seekOffset : undefined,
+      durationSec: neededDur,
       targetWidth: cfg.width,
       targetHeight: cfg.height,
     });
+    const normDur = await probeNormalizedDuration(normPath);
     normalizedByAsset.set(slot.assetIndex, normName);
+    preSeekedOffsetByAsset.set(slot.assetIndex, seekOffset);
+    normDurationByAsset.set(slot.assetIndex, normDur ?? neededDur);
   }
 
   await params.onProgress?.(38, "Compiling deterministic filtergraph...");
@@ -144,10 +159,21 @@ export async function compileAndRenderRecipe(params: {
       slot.slotId.startsWith(r.slot_id)
     );
 
+    const normDur = normDurationByAsset.get(slot.assetIndex) ?? slot.durationSec;
+    const rawTrimStart = Math.max(
+      0,
+      slot.inSec - (preSeekedOffsetByAsset.get(slot.assetIndex) ?? 0)
+    );
+    const maxValidStart = Math.max(0, normDur - slot.durationSec - 0.05);
+    const segTrimStart = Math.min(rawTrimStart, maxValidStart);
+    const padFilter =
+      !slot.isImage && normDur < slot.durationSec + 0.05
+        ? `tpad=stop_mode=clone:stop_duration=${(slot.durationSec - normDur + 0.2).toFixed(3)},`
+        : "";
     const segGraphParts: string[] = [];
     if (ramp && !slot.isImage) {
       segGraphParts.push(
-        `[0:v]trim=start=${slot.inSec.toFixed(3)}:end=${(slot.inSec + slot.durationSec).toFixed(3)},setpts=PTS-STARTPTS[base]`
+        `[0:v]${padFilter}trim=start=${segTrimStart.toFixed(3)}:end=${(segTrimStart + slot.durationSec).toFixed(3)},setpts=PTS-STARTPTS[base]`
       );
       segGraphParts.push(
         buildSpeedRampFilterChain({
@@ -171,7 +197,7 @@ export async function compileAndRenderRecipe(params: {
         : "setpts=PTS-STARTPTS";
       const baseTrim = slot.isImage
         ? `[0:v]trim=duration=${slot.durationSec.toFixed(3)},setpts=PTS-STARTPTS`
-        : `[0:v]trim=start=${slot.inSec.toFixed(3)}:end=${(slot.inSec + slot.durationSec).toFixed(3)},${setPts}`;
+        : `[0:v]${padFilter}trim=start=${segTrimStart.toFixed(3)}:end=${(segTrimStart + slot.durationSec).toFixed(3)},${setPts}`;
       const fullFilter = [baseTrim, fxChain, `fps=${cfg.fps}`, "settb=AVTB", "format=yuv420p"]
         .filter(Boolean)
         .join(",");

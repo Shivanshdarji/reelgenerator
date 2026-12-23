@@ -17,6 +17,31 @@ export interface NormalizeInputParams {
   targetHeight?: number;
 }
 
+export async function probeNormalizedDuration(filePath: string): Promise<number | null> {
+  const ffprobeBin = process.env.FFPROBE_PATH || "ffprobe";
+  return new Promise<number | null>((resolve) => {
+    const child = spawn(ffprobeBin, [
+      "-v",
+      "error",
+      "-show_entries",
+      "format=duration",
+      "-of",
+      "default=noprint_wrappers=1:nokey=1",
+      filePath,
+    ]);
+    let out = "";
+    child.stdout.on("data", (d: Buffer) => {
+      out += d.toString();
+    });
+    child.on("error", () => resolve(null));
+    child.on("close", (code) => {
+      if (code !== 0) return resolve(null);
+      const val = parseFloat(out.trim());
+      resolve(Number.isFinite(val) && val > 0 ? val : null);
+    });
+  });
+}
+
 export async function runFfmpegCommand(
   args: string[],
   cwd: string
