@@ -7,6 +7,7 @@ import {
   extractAndSaveBlueprint,
   importBlueprintJson,
   listUserBlueprints,
+  updateUserBlueprint,
 } from "@/engine/blueprint-store";
 import type { VibeId } from "@/engine/vibe-catalog";
 
@@ -107,6 +108,41 @@ export async function POST(req: NextRequest) {
     if (tmpDir) {
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  if (!checkAdminAuth(req)) {
+    return NextResponse.json(
+      { error: "Unauthorized: only admins can edit template details." },
+      { status: 401 }
+    );
+  }
+  try {
+    const body = (await req.json()) as {
+      id?: string;
+      name?: string;
+      vibeId?: VibeId;
+      tagline?: string;
+    };
+    if (!body.id?.trim()) {
+      return NextResponse.json({ error: "id is required" }, { status: 400 });
+    }
+    const updated = await updateUserBlueprint({
+      id: body.id.trim(),
+      name: body.name,
+      vibeId: body.vibeId,
+      tagline: body.tagline,
+    });
+    if (!updated) {
+      return NextResponse.json({ error: "Template not found" }, { status: 404 });
+    }
+    return NextResponse.json({ blueprint: updated });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Failed to update template" },
+      { status: 400 }
+    );
   }
 }
 

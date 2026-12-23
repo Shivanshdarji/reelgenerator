@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { extractBlueprint } from "./blueprint-extractor";
+import { hasPostgres, pgDeleteTemplate, pgListTemplates, pgUpsertTemplate } from "./db";
 import { parseRecipeJson } from "./recipe-loader";
 import type { Recipe } from "./recipe-schema";
 import type { VibeId } from "./vibe-catalog";
@@ -53,6 +54,9 @@ async function writeIndex(records: UserBlueprintRecord[], indexPath = BLUEPRINTS
 }
 
 export async function listUserBlueprints(): Promise<UserBlueprintRecord[]> {
+  if (hasPostgres()) {
+    return pgListTemplates();
+  }
   return readIndex();
 }
 
@@ -110,10 +114,14 @@ export async function extractAndSaveBlueprint(params: {
     recipe,
   };
 
-  const existing = await readIndex();
-  const filtered = existing.filter((b) => b.id !== record.id);
-  filtered.unshift(record);
-  await writeIndex(filtered);
+  if (hasPostgres()) {
+    await pgUpsertTemplate(record);
+  } else {
+    const existing = await readIndex();
+    const filtered = existing.filter((b) => b.id !== record.id);
+    filtered.unshift(record);
+    await writeIndex(filtered);
+  }
 
   return record;
 }
@@ -156,15 +164,64 @@ export async function importBlueprintJson(params: {
     recipe,
   };
 
-  const existing = await readIndex();
-  const filtered = existing.filter((b) => b.id !== record.id);
-  filtered.unshift(record);
-  await writeIndex(filtered);
+  if (hasPostgres()) {
+    await pgUpsertTemplate(record);
+  } else {
+    const existing = await readIndex();
+    const filtered = existing.filter((b) => b.id !== record.id);
+    filtered.unshift(record);
+    await writeIndex(filtered);
+  }
 
   return record;
 }
 
+export async function updateUserBlueprint(params: {
+  id: string;
+  name?: string;
+  vibeId?: VibeId;
+  tagline?: string;
+}): Promise<UserBlueprintRecord | null> {
+  const list = await listUserBlueprints();
+  const existing = list.find((b) => b.id === params.id);
+  if (!existing) return null;
+
+  const updatedName = params.name?.trim() ? params.name.trim().slice(0, 90) : existing.name;
+  const updatedRecipe: Recipe = {
+    ...existing.recipe,
+    name: updatedName,
+    last_verified: new Date().toISOString().slice(0, 10),
+  };
+
+  await fs.mkdir(RECIPES_DIR, { recursive: true });
+  await fs.writeFile(
+    path.join(RECIPES_DIR, `${updatedRecipe.id}.json`),
+    JSON.stringify(updatedRecipe, null, 2),
+    "utf8"
+  );
+
+  const updated: UserBlueprintRecord = {
+    ...existing,
+    name: updatedName,
+    vibeId: params.vibeId ?? existing.vibeId,
+    tagline: params.tagline?.trim() ? params.tagline.trim() : existing.tagline,
+    recipe: updatedRecipe,
+  };
+
+  if (hasPostgres()) {
+    await pgUpsertTemplate(updated);
+  } else {
+    const next = list.map((b) => (b.id === updated.id ? updated : b));
+    await writeIndex(next);
+  }
+
+  return updated;
+}
+
 export async function deleteUserBlueprint(id: string): Promise<boolean> {
+  if (hasPostgres()) {
+    return pgDeleteTemplate(id);
+  }
   const existing = await readIndex();
   const next = existing.filter((b) => b.id !== id);
   if (next.length === existing.length) return false;

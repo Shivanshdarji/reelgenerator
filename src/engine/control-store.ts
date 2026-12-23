@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
+import { hasPostgres, pgReadControlDb, pgWriteControlDb } from "./db";
 
 export type AccountStatus = "ACTIVE" | "PAUSED" | "REVOKED";
 
@@ -86,10 +87,14 @@ export function compareSemver(a: string, b: string): number {
 }
 
 export async function readControlDb(
-  dbPath = DEFAULT_CONTROL_DB_PATH
+  dbPath?: string
 ): Promise<ControlDatabase> {
+  if (!dbPath && hasPostgres()) {
+    return pgReadControlDb(getDefaultDb().versionPolicy);
+  }
+  const targetPath = dbPath ?? DEFAULT_CONTROL_DB_PATH;
   try {
-    const raw = await fs.readFile(dbPath, "utf8");
+    const raw = await fs.readFile(targetPath, "utf8");
     const parsed = JSON.parse(raw) as ControlDatabase;
     return {
       versionPolicy: parsed.versionPolicy ?? getDefaultDb().versionPolicy,
@@ -103,21 +108,25 @@ export async function readControlDb(
 
 export async function writeControlDb(
   db: ControlDatabase,
-  dbPath = DEFAULT_CONTROL_DB_PATH
+  dbPath?: string
 ): Promise<void> {
-  await fs.mkdir(path.dirname(dbPath), { recursive: true });
-  const tmp = `${dbPath}.${process.pid}.${Date.now()}.tmp`;
+  if (!dbPath && hasPostgres()) {
+    return pgWriteControlDb(db);
+  }
+  const targetPath = dbPath ?? DEFAULT_CONTROL_DB_PATH;
+  await fs.mkdir(path.dirname(targetPath), { recursive: true });
+  const tmp = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
   await fs.writeFile(tmp, JSON.stringify(db, null, 2), "utf8");
   for (let i = 0; i < 3; i++) {
     try {
-      await fs.rename(tmp, dbPath);
+      await fs.rename(tmp, targetPath);
       return;
     } catch {
       await new Promise((r) => setTimeout(r, 35 * (i + 1)));
     }
   }
   await fs.unlink(tmp).catch(() => {});
-  await fs.writeFile(dbPath, JSON.stringify(db, null, 2), "utf8");
+  await fs.writeFile(targetPath, JSON.stringify(db, null, 2), "utf8");
 }
 
 export function generateLicenseKey(): string {

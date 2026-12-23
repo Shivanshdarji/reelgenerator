@@ -108,6 +108,25 @@ export function AdminControlPanel() {
   const [tplVideoPath, setTplVideoPath] = useState("");
   const [tplSaving, setTplSaving] = useState(false);
 
+  // Admin-only inline template editing
+  const [editingTplId, setEditingTplId] = useState<string | null>(null);
+  const [editTplName, setEditTplName] = useState("");
+  const [editTplVibe, setEditTplVibe] = useState("energy");
+  const [editTplTagline, setEditTplTagline] = useState("");
+
+  // All users reel history
+  const [reelHistory, setReelHistory] = useState<
+    Array<{
+      id: string;
+      userEmail: string;
+      templateName: string;
+      brandName: string;
+      status: string;
+      durationSec: number;
+      createdAt: string;
+    }>
+  >([]);
+
   const authHeaders = useCallback((): HeadersInit => {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (adminSecret.trim()) {
@@ -137,6 +156,12 @@ export function AdminControlPanel() {
       if (bpRes.ok) {
         const bpData = await bpRes.json();
         setBlueprints(Array.isArray(bpData?.blueprints) ? bpData.blueprints : []);
+      }
+
+      const histRes = await fetch("/api/control/history?limit=50");
+      if (histRes.ok) {
+        const histData = await histRes.json();
+        setReelHistory(Array.isArray(histData?.history) ? histData.history : []);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load control plane");
@@ -279,6 +304,32 @@ export function AdminControlPanel() {
       setError(err instanceof Error ? err.message : "Failed to publish template");
     } finally {
       setTplSaving(false);
+    }
+  };
+
+  const handleSaveTemplateEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTplId) return;
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/blueprints", {
+        method: "PATCH",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          id: editingTplId,
+          name: editTplName.trim(),
+          vibeId: editTplVibe,
+          tagline: editTplTagline.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Update failed");
+      setEditingTplId(null);
+      setNotice(`Updated template "${data.blueprint.name}"`);
+      await fetchControlState();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update template");
     }
   };
 
@@ -596,29 +647,133 @@ export function AdminControlPanel() {
           {blueprints.length > 0 && (
             <div className="divide-y divide-zinc-800/80 rounded-lg border border-zinc-800 bg-zinc-950/60">
               {blueprints.map((bp) => (
-                <div
-                  key={bp.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs"
-                >
-                  <div>
-                    <span className="font-semibold text-white">{bp.name}</span>
-                    <span className="ml-2 rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
-                      {bp.id}
-                    </span>
-                    <span className="ml-2 text-zinc-400">{bp.tagline}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteTemplate(bp.id)}
-                    className="inline-flex items-center gap-1 rounded border border-red-900/60 bg-red-950/40 px-2 py-1 text-[11px] text-red-300 hover:bg-red-900/50"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                    Remove
-                  </button>
+                <div key={bp.id} className="px-4 py-3 text-xs space-y-2">
+                  {editingTplId === bp.id ? (
+                    <form
+                      onSubmit={handleSaveTemplateEdit}
+                      className="grid grid-cols-1 gap-2 sm:grid-cols-4"
+                    >
+                      <input
+                        type="text"
+                        required
+                        value={editTplName}
+                        onChange={(e) => setEditTplName(e.target.value)}
+                        placeholder="Template Name"
+                        className="rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-white focus:outline-none"
+                      />
+                      <select
+                        value={editTplVibe}
+                        onChange={(e) => setEditTplVibe(e.target.value)}
+                        className="rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-white focus:outline-none"
+                      >
+                        <option value="energy">Beat-Drop &amp; High Energy</option>
+                        <option value="chill">Chill &amp; Aesthetic</option>
+                        <option value="story">POV &amp; Storytelling</option>
+                        <option value="reveal">Hooks &amp; Reveals</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={editTplTagline}
+                        onChange={(e) => setEditTplTagline(e.target.value)}
+                        placeholder="Template description / tagline"
+                        className="rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-white focus:outline-none"
+                      />
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="submit"
+                          className="rounded bg-white px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-zinc-200"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingTplId(null)}
+                          className="rounded border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-300 hover:text-white"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <span className="font-semibold text-white">{bp.name}</span>
+                        <span className="ml-2 rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+                          {bp.vibeId} · {bp.id}
+                        </span>
+                        <span className="ml-2 text-zinc-400">{bp.tagline}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingTplId(bp.id);
+                            setEditTplName(bp.name);
+                            setEditTplVibe(bp.vibeId);
+                            setEditTplTagline(bp.tagline);
+                          }}
+                          className="rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-700"
+                        >
+                          Edit Details
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteTemplate(bp.id)}
+                          className="inline-flex items-center gap-1 rounded border border-red-900/60 bg-red-950/40 px-2 py-1 text-[11px] text-red-300 hover:bg-red-900/50"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
           )}
+        </section>
+
+        {/* All Users Generated Reel History */}
+        <section className="rounded-xl border border-zinc-800 bg-zinc-900/60">
+          <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-3.5">
+            <h2 className="text-sm font-semibold text-white">User Reels &amp; Generation History</h2>
+            <span className="text-xs text-zinc-400">{reelHistory.length} recent</span>
+          </div>
+          <div className="max-h-72 divide-y divide-zinc-800/70 overflow-y-auto">
+            {reelHistory.length === 0 ? (
+              <div className="px-5 py-6 text-center text-xs text-zinc-500">
+                No reels recorded yet.
+              </div>
+            ) : (
+              reelHistory.map((h) => (
+                <div
+                  key={h.id}
+                  className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5 text-xs"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                        h.status === "COMPLETED"
+                          ? "bg-emerald-950 text-emerald-300"
+                          : "bg-red-950 text-red-300"
+                      }`}
+                    >
+                      {h.status}
+                    </span>
+                    <span className="font-medium text-white">{h.userEmail}</span>
+                    <span className="text-zinc-400">
+                      Template: <strong className="text-zinc-200">{h.templateName}</strong>
+                    </span>
+                    {h.brandName && <span className="text-zinc-500">({h.brandName})</span>}
+                  </div>
+                  <div className="font-mono text-[11px] text-zinc-500">
+                    {h.durationSec ? `${h.durationSec.toFixed(1)}s · ` : ""}
+                    {new Date(h.createdAt).toLocaleString()}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
         </section>
 
         {/* Licenses & Kill-Switch Table */}

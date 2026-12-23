@@ -131,10 +131,21 @@ export function CreatorStudio() {
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // Account settings password update
+  // Account settings password update + reel history
   const [curPwd, setCurPwd] = useState("");
   const [newPwd, setNewPwd] = useState("");
   const [pwdMsg, setPwdMsg] = useState<string | null>(null);
+  const [myHistory, setMyHistory] = useState<
+    Array<{
+      id: string;
+      templateName: string;
+      brandName: string;
+      outputPath: string;
+      status: string;
+      durationSec: number;
+      createdAt: string;
+    }>
+  >([]);
 
   // Blueprint extraction / import state
   const [bpMode, setBpMode] = useState<"none" | "extract" | "import">("none");
@@ -263,6 +274,20 @@ export function CreatorStudio() {
       clearInterval(interval);
     };
   }, [authUnlocked, tab, studioView]);
+
+  useEffect(() => {
+    if (!authUnlocked || tab !== "account") return;
+    const activeKey = authUser?.licenseKey || licenseKey;
+    if (!activeKey) return;
+    fetch(`/api/control/history?licenseKey=${encodeURIComponent(activeKey)}`, {
+      cache: "no-store",
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (Array.isArray(d?.history)) setMyHistory(d.history);
+      })
+      .catch(() => {});
+  }, [authUnlocked, tab, authUser?.licenseKey, licenseKey]);
 
   // Poll active render job
   useEffect(() => {
@@ -515,6 +540,24 @@ export function CreatorStudio() {
         setDesktopStatus(
           `Rendered locally -> ${res.outputPath}${res.quota ? ` (Quota: ${res.quota.used}/${res.quota.limit})` : ""}`
         );
+        const selectedTpl = recipes.find((r) => r.id === recipeId);
+        fetch("/api/control/history", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            userId: authUser?.email || licenseKey.trim(),
+            userEmail: authUser?.email || "desktop-user",
+            licenseKey: licenseKey.trim(),
+            recipeId,
+            templateName: selectedTpl?.name || recipeId,
+            brandName,
+            hook,
+            cta,
+            outputPath: res.outputPath || "",
+            status: "COMPLETED",
+            durationSec: selectedTpl?.target_sec || 15,
+          }),
+        }).catch(() => {});
       } catch (err) {
         setError(err instanceof Error ? err.message : "Desktop render error.");
       } finally {
@@ -1599,6 +1642,42 @@ export function CreatorStudio() {
                   </p>
                 )}
               </div>
+
+              {authUser && (
+                <div className="rounded-xl border border-white/[0.07] bg-[#111114] p-6 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-semibold text-white">My Generated Reels &amp; History</h3>
+                    <span className="text-xs text-zinc-400">{myHistory.length} reels</span>
+                  </div>
+                  {myHistory.length === 0 ? (
+                    <p className="text-xs text-zinc-500">No generated reels recorded yet.</p>
+                  ) : (
+                    <div className="divide-y divide-white/[0.06]">
+                      {myHistory.map((h) => (
+                        <div
+                          key={h.id}
+                          className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                        >
+                          <div>
+                            <span className="font-medium text-white">{h.templateName}</span>
+                            {h.brandName && (
+                              <span className="ml-2 text-zinc-400">({h.brandName})</span>
+                            )}
+                            {h.outputPath && (
+                              <div className="font-mono text-[10px] text-zinc-500 truncate max-w-md">
+                                {h.outputPath}
+                              </div>
+                            )}
+                          </div>
+                          <div className="font-mono text-[11px] text-zinc-400">
+                            {h.status} · {new Date(h.createdAt).toLocaleString()}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {authUser && (
                 <form
