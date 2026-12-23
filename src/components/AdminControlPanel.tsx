@@ -14,7 +14,9 @@ import {
   RefreshCw,
   ShieldAlert,
   Smartphone,
+  Sparkles,
   Trash2,
+  Upload,
   UploadCloud,
 } from "lucide-react";
 
@@ -82,10 +84,29 @@ export function AdminControlPanel() {
   // New user form
   const [newName, setNewName] = useState("");
   const [newEmail, setNewEmail] = useState("");
+  const [newPassword, setNewPassword] = useState("");
   const [newPlan, setNewPlan] = useState<"starter" | "pro" | "agency">("pro");
   const [newLimit, setNewLimit] = useState("100");
   const [newMaxDevices, setNewMaxDevices] = useState("2");
   const [creating, setCreating] = useState(false);
+
+  // Shared Template Inventory state
+  const [blueprints, setBlueprints] = useState<
+    Array<{
+      id: string;
+      name: string;
+      vibeId: string;
+      tagline: string;
+      targetSec: number;
+      bpm?: number;
+      cutCount?: number;
+    }>
+  >([]);
+  const [tplName, setTplName] = useState("");
+  const [tplVibe, setTplVibe] = useState("energy");
+  const [tplFile, setTplFile] = useState<File | null>(null);
+  const [tplVideoPath, setTplVideoPath] = useState("");
+  const [tplSaving, setTplSaving] = useState(false);
 
   const authHeaders = useCallback((): HeadersInit => {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -111,6 +132,12 @@ export function AdminControlPanel() {
       if (data.versionPolicy) {
         setVersionPolicy(data.versionPolicy);
       }
+
+      const bpRes = await fetch("/api/blueprints");
+      if (bpRes.ok) {
+        const bpData = await bpRes.json();
+        setBlueprints(Array.isArray(bpData?.blueprints) ? bpData.blueprints : []);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load control plane");
     } finally {
@@ -135,6 +162,7 @@ export function AdminControlPanel() {
         body: JSON.stringify({
           name: newName.trim(),
           email: newEmail.trim(),
+          password: newPassword.trim() || undefined,
           plan: newPlan,
           monthlyLimit: Number(newLimit) || 100,
           maxDevices: Number(newMaxDevices) || 2,
@@ -144,6 +172,7 @@ export function AdminControlPanel() {
       if (!res.ok) throw new Error(data.error || "Failed to create license");
       setNewName("");
       setNewEmail("");
+      setNewPassword("");
       setNotice(`Created license ${data.user.licenseKey} for ${data.user.name}`);
       await fetchControlState();
     } catch (err) {
@@ -204,6 +233,71 @@ export function AdminControlPanel() {
       await fetchControlState();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Version policy update failed");
+    }
+  };
+
+  const handlePublishTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tplName.trim() || (!tplFile && !tplVideoPath.trim())) {
+      setError("Enter a Template Name and upload a reference reel or paste a local video path.");
+      return;
+    }
+    setTplSaving(true);
+    setError(null);
+    setNotice(null);
+    try {
+      let res: Response;
+      if (tplFile) {
+        const form = new FormData();
+        form.append("referenceVideo", tplFile);
+        form.append("name", tplName.trim());
+        form.append("vibeId", tplVibe);
+        res = await fetch("/api/blueprints", {
+          method: "POST",
+          headers: adminSecret.trim() ? { "x-admin-secret": adminSecret.trim() } : undefined,
+          body: form,
+        });
+      } else {
+        res = await fetch("/api/blueprints", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            videoPath: tplVideoPath.trim(),
+            name: tplName.trim(),
+            vibeId: tplVibe,
+          }),
+        });
+      }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Template extraction failed");
+      setTplName("");
+      setTplFile(null);
+      setTplVideoPath("");
+      setNotice(`Published "${data.blueprint.name}" (${data.blueprint.id}) to the shared inventory!`);
+      await fetchControlState();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to publish template");
+    } finally {
+      setTplSaving(false);
+    }
+  };
+
+  const handleDeleteTemplate = async (id: string) => {
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/blueprints?id=${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: adminSecret.trim() ? { "x-admin-secret": adminSecret.trim() } : undefined,
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        throw new Error(data.error || "Delete failed");
+      }
+      setNotice(`Removed template ${id} from shared inventory.`);
+      await fetchControlState();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Delete failed");
     }
   };
 
@@ -328,6 +422,13 @@ export function AdminControlPanel() {
                 placeholder="creator@example.com"
                 className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
               />
+              <input
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Login Password (optional)"
+                className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none sm:col-span-2"
+              />
               <select
                 value={newPlan}
                 onChange={(e) => setNewPlan(e.target.value as "starter" | "pro" | "agency")}
@@ -424,6 +525,100 @@ export function AdminControlPanel() {
               Save Version Gate
             </button>
           </form>
+        </section>
+
+        {/* Shared Template Inventory (Published by Owners -> Open to All Users) */}
+        <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-emerald-400" />
+              <div>
+                <h2 className="text-sm font-semibold text-white">
+                  Shared Template Inventory (Open to All Creators)
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  Extract blueprints from reference reels using reelgenerator&apos;s engine — published templates appear for every user.
+                </p>
+              </div>
+            </div>
+            <span className="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300">
+              {blueprints.length} published
+            </span>
+          </div>
+
+          <form onSubmit={handlePublishTemplate} className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+            <input
+              type="text"
+              required
+              value={tplName}
+              onChange={(e) => setTplName(e.target.value)}
+              placeholder="Template Name (e.g. Event Hype Drop)"
+              className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
+            />
+            <select
+              value={tplVibe}
+              onChange={(e) => setTplVibe(e.target.value)}
+              className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-zinc-600 focus:outline-none"
+            >
+              <option value="energy">Beat-Drop &amp; High Energy</option>
+              <option value="chill">Chill &amp; Aesthetic</option>
+              <option value="story">POV &amp; Storytelling</option>
+              <option value="reveal">Hooks &amp; Reveals</option>
+            </select>
+            <input
+              type="text"
+              value={tplVideoPath}
+              onChange={(e) => setTplVideoPath(e.target.value)}
+              placeholder="Local Video Path (or upload ->)"
+              className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
+            />
+            <div className="flex items-center gap-2">
+              <label className="flex flex-1 items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-300 cursor-pointer hover:border-zinc-600">
+                <span className="truncate">{tplFile ? tplFile.name : "Upload .MP4"}</span>
+                <Upload className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                <input
+                  type="file"
+                  accept="video/mp4,video/quicktime,video/webm"
+                  className="hidden"
+                  onChange={(e) => setTplFile(e.target.files?.[0] ?? null)}
+                />
+              </label>
+              <button
+                type="submit"
+                disabled={tplSaving}
+                className="rounded-lg bg-white px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-zinc-200 disabled:opacity-50"
+              >
+                {tplSaving ? "Extracting..." : "Publish"}
+              </button>
+            </div>
+          </form>
+
+          {blueprints.length > 0 && (
+            <div className="divide-y divide-zinc-800/80 rounded-lg border border-zinc-800 bg-zinc-950/60">
+              {blueprints.map((bp) => (
+                <div
+                  key={bp.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs"
+                >
+                  <div>
+                    <span className="font-semibold text-white">{bp.name}</span>
+                    <span className="ml-2 rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+                      {bp.id}
+                    </span>
+                    <span className="ml-2 text-zinc-400">{bp.tagline}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteTemplate(bp.id)}
+                    className="inline-flex items-center gap-1 rounded border border-red-900/60 bg-red-950/40 px-2 py-1 text-[11px] text-red-300 hover:bg-red-900/50"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    Remove
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
 
         {/* Licenses & Kill-Switch Table */}

@@ -7,20 +7,24 @@ export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as {
       licenseKey?: string;
+      email?: string;
+      password?: string;
       deviceId?: string;
       deviceLabel?: string;
       appVersion?: string;
     };
 
-    if (!body.licenseKey?.trim()) {
+    if (!body.licenseKey?.trim() && (!body.email?.trim() || !body.password)) {
       return NextResponse.json(
-        { authorized: false, error: "License key is required." },
+        { authorized: false, error: "Enter a license key or email & password." },
         { status: 400 }
       );
     }
 
     const result = await verifyLicenseSession({
       licenseKey: body.licenseKey,
+      email: body.email,
+      password: body.password,
       deviceId: body.deviceId || "web-browser",
       deviceLabel: body.deviceLabel || "Studio Browser",
       appVersion: body.appVersion || "1.0.0",
@@ -30,7 +34,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           authorized: false,
-          error: result.error || "License verification failed.",
+          error: result.error || "Authentication failed.",
           updateRequired: result.updateRequired,
           versionPolicy: result.versionPolicy,
         },
@@ -43,9 +47,13 @@ export async function POST(req: NextRequest) {
       user: {
         name: result.user.name,
         email: result.user.email,
+        licenseKey: result.user.licenseKey,
         plan: result.user.plan,
         monthlyLimit: result.user.monthlyLimit,
         usedThisMonth: result.user.usedThisMonth,
+        maxDevices: result.user.maxDevices,
+        devices: result.user.devices,
+        hasPassword: Boolean(result.user.passwordHash),
         status: result.user.status,
       },
       versionPolicy: result.versionPolicy,
@@ -54,7 +62,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         authorized: false,
-        error: err instanceof Error ? err.message : "Failed to verify license",
+        error: err instanceof Error ? err.message : "Failed to verify session",
       },
       { status: 500 }
     );

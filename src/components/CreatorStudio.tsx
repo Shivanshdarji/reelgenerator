@@ -25,18 +25,20 @@ import {
   Play,
   LogOut,
   Lock,
+  User,
 } from "lucide-react";
 import { BUILTIN_CAFE_TRACKS } from "@/engine/builtin-audio";
 import { CREATOR_PLANS, type CreatorRenderJob } from "@/engine/types";
 import type { ColorLook, MotionStyle } from "@/engine/motion-planner";
 
-type StudioTab = "studio" | "pricing" | "api";
+type StudioTab = "studio" | "account" | "pricing" | "api";
 
 interface DesktopBridge {
   isDesktop: boolean;
   appVersion: string;
   pickMediaFiles: () => Promise<string[]>;
   pickMediaFolder?: () => Promise<string[]>;
+  pickFolderPath?: () => Promise<string | null>;
   pickAudioFile: () => Promise<string | null>;
   renderLocalReel: (payload: {
     licenseKey: string;
@@ -102,9 +104,13 @@ interface RecipeCardItem {
 interface AuthSessionUser {
   name: string;
   email: string;
+  licenseKey?: string;
   plan: string;
   monthlyLimit: number;
   usedThisMonth: number;
+  maxDevices?: number;
+  devices?: Array<{ deviceId: string; label: string; lastSeenAt: string; appVersion: string }>;
+  hasPassword?: boolean;
 }
 
 export function CreatorStudio() {
@@ -118,10 +124,29 @@ export function CreatorStudio() {
   const [authChecked, setAuthChecked] = useState(false);
   const [authUnlocked, setAuthUnlocked] = useState(false);
   const [authUser, setAuthUser] = useState<AuthSessionUser | null>(null);
+  const [authMode, setAuthMode] = useState<"license" | "password">("password");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // Inputs
+  // Account settings password update
+  const [curPwd, setCurPwd] = useState("");
+  const [newPwd, setNewPwd] = useState("");
+  const [pwdMsg, setPwdMsg] = useState<string | null>(null);
+
+  // Blueprint extraction / import state
+  const [bpMode, setBpMode] = useState<"none" | "extract" | "import">("none");
+  const [bpFile, setBpFile] = useState<File | null>(null);
+  const [bpName, setBpName] = useState("");
+  const [bpVibe, setBpVibe] = useState<string>("energy");
+  const [bpTagline, setBpTagline] = useState("");
+  const [bpJsonText, setBpJsonText] = useState("");
+  const [bpSaving, setBpSaving] = useState(false);
+
+  // Inputs (exact ReelGenerator Engine parameters)
+  const [folderPath, setFolderPath] = useState("");
+  const [musicPath, setMusicPath] = useState("");
   const [clips, setClips] = useState<File[]>([]);
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const [builtinTrackId, setBuiltinTrackId] = useState<string>("indie-groove");
@@ -197,9 +222,10 @@ export function CreatorStudio() {
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (d?.vibes) setVibes(d.vibes);
-        if (d?.recipes) setRecipes(d.recipes);
       })
       .catch(() => {});
+
+    loadUserBlueprints();
 
     // Restore last active or completed render job after a browser/Next.js refresh
     const params = new URLSearchParams(window.location.search);
@@ -236,8 +262,12 @@ export function CreatorStudio() {
 
   async function handleLicenseSignIn(e: React.FormEvent) {
     e.preventDefault();
-    if (!licenseKey.trim()) {
+    if (authMode === "license" && !licenseKey.trim()) {
       setAuthError("Enter your APPDICE license key.");
+      return;
+    }
+    if (authMode === "password" && (!authEmail.trim() || !authPassword)) {
+      setAuthError("Enter your email and password.");
       return;
     }
     setAuthLoading(true);
@@ -246,17 +276,29 @@ export function CreatorStudio() {
       const res = await fetch("/api/control/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          licenseKey: licenseKey.trim(),
-          appVersion: desktopBridge?.appVersion || "1.0.0",
-        }),
+        body: JSON.stringify(
+          authMode === "license"
+            ? {
+                licenseKey: licenseKey.trim(),
+                appVersion: desktopBridge?.appVersion || "1.0.0",
+              }
+            : {
+                email: authEmail.trim(),
+                password: authPassword,
+                appVersion: desktopBridge?.appVersion || "1.0.0",
+              }
+        ),
       });
       const data = await res.json();
       if (!res.ok || !data.authorized) {
-        setAuthError(data.error || "License verification failed.");
+        setAuthError(data.error || "Sign in failed.");
         return;
       }
-      window.localStorage.setItem("appdice_desktop_license", licenseKey.trim().toUpperCase());
+      const resolvedKey = data.user?.licenseKey || licenseKey.trim().toUpperCase();
+      if (resolvedKey) {
+        setLicenseKey(resolvedKey);
+        window.localStorage.setItem("appdice_desktop_license", resolvedKey);
+      }
       window.localStorage.removeItem("appdice_web_demo");
       setAuthUser(data.user);
       setAuthUnlocked(true);
@@ -267,11 +309,153 @@ export function CreatorStudio() {
     }
   }
 
+  async function handleChangePassword(e: React.FormEvent) {
+    e.preventDefault();
+    setPwdMsg(null);
+    const activeKey = authUser?.licenseKey || licenseKey;
+    if (!activeKey) {
+      setPwdMsg("Sign in with an account first.");
+      return;
+    }
+    try {
+      const res = await fetch("/api/control/account", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          licenseKey: activeKey,
+          currentPassword: curPwd || undefined,
+          newPassword: newPwd,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setPwdMsg(data.error || "Could not update password.");
+        return;
+      }
+      setCurPwd("");
+      setNewPwd("");
+      setAuthUser((u) => (u ? { ...u, hasPassword: true } : u));
+      setPwdMsg("Password updated successfully.");
+    } catch {
+      setPwdMsg("Network error updating password.");
+    }
+  }
+
   function handleSignOut() {
     window.localStorage.removeItem("appdice_desktop_license");
     window.localStorage.removeItem("appdice_web_demo");
     setAuthUser(null);
     setAuthUnlocked(false);
+  }
+
+  async function loadUserBlueprints() {
+    try {
+      const res = await fetch("/api/blueprints");
+      if (!res.ok) return;
+      const d = await res.json();
+      const list = Array.isArray(d?.blueprints) ? d.blueprints : [];
+      setRecipes(
+        list.map((b: {
+          id: string;
+          name: string;
+          vibeId: string;
+          tagline: string;
+          targetSec: number;
+          bpm?: number;
+          cutCount?: number;
+          previewUrl: string;
+        }) => ({
+          id: b.id,
+          name: b.name,
+          lifespan: "evergreen",
+          target_sec: b.targetSec,
+          vibeId: b.vibeId,
+          tagline: b.tagline,
+          recommendedClips: b.cutCount ? `${b.cutCount} cuts` : "4–8 clips",
+          paceLabel: b.bpm ? `${b.bpm} BPM` : "Blueprint",
+          previewUrl: b.previewUrl,
+        }))
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleExtractBlueprint(e: React.FormEvent) {
+    e.preventDefault();
+    if (!bpFile || !bpName.trim()) {
+      setError("Upload a reference reel and enter a template name.");
+      return;
+    }
+    setBpSaving(true);
+    setError(null);
+    try {
+      const form = new FormData();
+      form.append("referenceVideo", bpFile);
+      form.append("name", bpName.trim());
+      form.append("vibeId", bpVibe);
+      form.append("tagline", bpTagline.trim());
+      const res = await fetch("/api/blueprints", { method: "POST", body: form });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Blueprint extraction failed.");
+        return;
+      }
+      setBpFile(null);
+      setBpName("");
+      setBpTagline("");
+      setBpMode("none");
+      await loadUserBlueprints();
+    } catch {
+      setError("Network error while extracting blueprint.");
+    } finally {
+      setBpSaving(false);
+    }
+  }
+
+  async function handleImportBlueprintJson(e: React.FormEvent) {
+    e.preventDefault();
+    if (!bpJsonText.trim()) {
+      setError("Paste a Blueprint JSON first.");
+      return;
+    }
+    setBpSaving(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/blueprints", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          rawJson: bpJsonText,
+          vibeId: bpVibe,
+          nameOverride: bpName.trim() || undefined,
+          tagline: bpTagline.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Invalid Blueprint JSON.");
+        return;
+      }
+      setBpJsonText("");
+      setBpName("");
+      setBpTagline("");
+      setBpMode("none");
+      await loadUserBlueprints();
+    } catch {
+      setError("Failed to import Blueprint JSON.");
+    } finally {
+      setBpSaving(false);
+    }
+  }
+
+  async function handleDeleteBlueprint(id: string) {
+    try {
+      await fetch(`/api/blueprints?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+      await loadUserBlueprints();
+    } catch {
+      // ignore
+    }
   }
 
   async function startRender(customSeed?: number) {
@@ -319,8 +503,42 @@ export function CreatorStudio() {
       return;
     }
 
+    if (folderPath.trim()) {
+      setSubmitting(true);
+      setError(null);
+      try {
+        const res = await fetch("/api/engine/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            folderPath: folderPath.trim(),
+            musicPath: musicPath.trim() || undefined,
+            brandName: brandName.trim() || "MyBrand",
+            hook: hook.trim(),
+            cta: cta.trim(),
+            recipeId: recipeId && recipeId !== "auto" ? recipeId : undefined,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setError(data.error || "Engine generation failed.");
+          return;
+        }
+        const pollRes = await fetch(`/api/render/${data.jobId}`);
+        if (pollRes.ok) {
+          const pollData = await pollRes.json();
+          if (pollData?.job) setJob(pollData.job);
+        }
+      } catch {
+        setError("Network error starting Reel Engine.");
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     if (clips.length === 0) {
-      setError("Upload at least 1 video or photo clip to render.");
+      setError("Enter a Footage Folder Path or upload at least 1 clip to render.");
       return;
     }
     setSubmitting(true);
@@ -410,6 +628,22 @@ export function CreatorStudio() {
         <button
           type="button"
           onClick={() => {
+            setTab("account");
+            setMobileMenu(false);
+          }}
+          className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs transition cursor-pointer ${
+            tab === "account"
+              ? "border border-white/[0.08] bg-white/[0.09] text-white font-medium"
+              : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100"
+          }`}
+        >
+          <User className="h-4 w-4" />
+          <span>Account Settings</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
             setTab("pricing");
             setMobileMenu(false);
           }}
@@ -487,19 +721,69 @@ export function CreatorStudio() {
             </div>
           )}
 
+          <div className="inline-flex w-full rounded-lg border border-white/10 bg-[#0c0c0f] p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setAuthMode("password")}
+              className={`flex-1 rounded-md py-1.5 font-medium cursor-pointer ${
+                authMode === "password" ? "bg-white text-zinc-950" : "text-zinc-400"
+              }`}
+            >
+              Email &amp; Password
+            </button>
+            <button
+              type="button"
+              onClick={() => setAuthMode("license")}
+              className={`flex-1 rounded-md py-1.5 font-medium cursor-pointer ${
+                authMode === "license" ? "bg-white text-zinc-950" : "text-zinc-400"
+              }`}
+            >
+              License Key
+            </button>
+          </div>
+
           <form onSubmit={handleLicenseSignIn} className="space-y-4">
-            <div>
-              <label className="mb-1.5 block text-[11px] font-medium text-zinc-400">
-                Creator License Key
-              </label>
-              <input
-                type="text"
-                value={licenseKey}
-                onChange={(e) => setLicenseKey(e.target.value)}
-                placeholder="APPDICE-XXXX-XXXX-XXXX"
-                className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2.5 font-mono text-xs text-white placeholder:text-zinc-500 focus:border-emerald-400/50 focus:outline-none"
-              />
-            </div>
+            {authMode === "password" ? (
+              <>
+                <div>
+                  <label className="mb-1.5 block text-[11px] font-medium text-zinc-400">
+                    Email
+                  </label>
+                  <input
+                    type="email"
+                    value={authEmail}
+                    onChange={(e) => setAuthEmail(e.target.value)}
+                    placeholder="creator@example.com"
+                    className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-emerald-400/50 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-[11px] font-medium text-zinc-400">
+                    Password
+                  </label>
+                  <input
+                    type="password"
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-emerald-400/50 focus:outline-none"
+                  />
+                </div>
+              </>
+            ) : (
+              <div>
+                <label className="mb-1.5 block text-[11px] font-medium text-zinc-400">
+                  Creator License Key
+                </label>
+                <input
+                  type="text"
+                  value={licenseKey}
+                  onChange={(e) => setLicenseKey(e.target.value)}
+                  placeholder="APPDICE-XXXX-XXXX-XXXX"
+                  className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2.5 font-mono text-xs text-white placeholder:text-zinc-500 focus:border-emerald-400/50 focus:outline-none"
+                />
+              </div>
+            )}
 
             <button
               type="submit"
@@ -511,29 +795,32 @@ export function CreatorStudio() {
               ) : (
                 <KeyRound className="h-3.5 w-3.5" />
               )}
-              <span>{authLoading ? "Verifying License..." : "Unlock Studio"}</span>
+              <span>{authLoading ? "Verifying..." : "Sign In & Unlock Studio"}</span>
             </button>
           </form>
 
-          {!desktopBridge && (
-            <div className="border-t border-white/[0.06] pt-4 text-center space-y-2">
-              <button
-                type="button"
-                onClick={() => {
-                  window.localStorage.setItem("appdice_web_demo", "1");
-                  setAuthUnlocked(true);
-                }}
-                className="text-xs font-medium text-zinc-400 hover:text-white underline cursor-pointer"
-              >
-                Continue in Web Demo Mode
-              </button>
-              <div>
-                <Link href="/admin" className="text-[11px] text-emerald-400 hover:underline">
-                  Admin Control Plane (/admin)
-                </Link>
+          {!desktopBridge &&
+            typeof window !== "undefined" &&
+            (window.location.hostname === "localhost" ||
+              window.location.hostname === "127.0.0.1") && (
+              <div className="border-t border-white/[0.06] pt-4 text-center space-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.localStorage.setItem("appdice_web_demo", "1");
+                    setAuthUnlocked(true);
+                  }}
+                  className="text-xs font-medium text-zinc-400 hover:text-white underline cursor-pointer"
+                >
+                  Continue in Web Demo Mode (Localhost Only)
+                </button>
+                <div>
+                  <Link href="/admin" className="text-[11px] text-emerald-400 hover:underline">
+                    Admin Control Plane (/admin)
+                  </Link>
+                </div>
               </div>
-            </div>
-          )}
+            )}
         </div>
       </div>
     );
@@ -595,7 +882,10 @@ export function CreatorStudio() {
           {tab === "studio" && studioView === "editor" && (
             <button
               type="button"
-              disabled={submitting || (desktopBridge ? localPaths.length === 0 : clips.length === 0)}
+              disabled={
+                submitting ||
+                (!folderPath.trim() && (desktopBridge ? localPaths.length === 0 : clips.length === 0))
+              }
               onClick={() => startRender()}
               className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-zinc-200 disabled:opacity-50 transition cursor-pointer"
             >
@@ -624,13 +914,13 @@ export function CreatorStudio() {
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.07] bg-[#111114] p-4">
                 <div>
                   <h2 className="text-sm font-semibold text-white">
-                    Choose a Vibe &amp; Preview Reel Template
+                    Shared Reel Template Inventory
                   </h2>
                   <p className="text-xs text-zinc-400">
-                    Pick a vibe below, watch the example cover reels, then drop your clips or a whole folder.
+                    Pick any template published by our studio team, preview the cover reel, and generate with your footage.
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {authUser ? (
                     <span className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-300">
                       {authUser.name} · {authUser.usedThisMonth}/{authUser.monthlyLimit} reels
@@ -651,6 +941,124 @@ export function CreatorStudio() {
                   </button>
                 </div>
               </div>
+
+              {bpMode === "extract" && (
+                <form
+                  onSubmit={handleExtractBlueprint}
+                  className="rounded-xl border border-emerald-500/25 bg-[#111114] p-5 space-y-4"
+                >
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-semibold text-white">
+                      Extract Blueprint from Reference Reel
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setBpMode("none")}
+                      className="text-zinc-400 hover:text-white cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <input
+                      type="text"
+                      required
+                      value={bpName}
+                      onChange={(e) => setBpName(e.target.value)}
+                      placeholder="Template Name (e.g. Fast Cafe Drop)"
+                      className="rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-white/30 focus:outline-none"
+                    />
+                    <select
+                      value={bpVibe}
+                      onChange={(e) => setBpVibe(e.target.value)}
+                      className="rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2 text-xs text-white focus:border-white/30 focus:outline-none"
+                    >
+                      {vibes.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                    <label className="flex items-center justify-between rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2 text-xs text-zinc-300 cursor-pointer hover:border-white/30">
+                      <span className="truncate">
+                        {bpFile ? bpFile.name : "Upload Reference .MP4 / .MOV"}
+                      </span>
+                      <Upload className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                      <input
+                        type="file"
+                        accept="video/mp4,video/quicktime,video/webm"
+                        className="hidden"
+                        onChange={(e) => setBpFile(e.target.files?.[0] ?? null)}
+                      />
+                    </label>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={bpSaving}
+                    className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-zinc-200 disabled:opacity-50 cursor-pointer"
+                  >
+                    {bpSaving ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    <span>{bpSaving ? "Extracting Blueprint..." : "Extract & Save Template"}</span>
+                  </button>
+                </form>
+              )}
+
+              {bpMode === "import" && (
+                <form
+                  onSubmit={handleImportBlueprintJson}
+                  className="rounded-xl border border-white/15 bg-[#111114] p-5 space-y-4"
+                >
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-semibold text-white">Add Blueprint JSON</h3>
+                    <button
+                      type="button"
+                      onClick={() => setBpMode("none")}
+                      className="text-zinc-400 hover:text-white cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <input
+                      type="text"
+                      value={bpName}
+                      onChange={(e) => setBpName(e.target.value)}
+                      placeholder="Optional Name Override"
+                      className="rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-white/30 focus:outline-none"
+                    />
+                    <select
+                      value={bpVibe}
+                      onChange={(e) => setBpVibe(e.target.value)}
+                      className="rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2 text-xs text-white focus:border-white/30 focus:outline-none"
+                    >
+                      {vibes.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <textarea
+                    rows={5}
+                    required
+                    value={bpJsonText}
+                    onChange={(e) => setBpJsonText(e.target.value)}
+                    placeholder="Paste extracted blueprint / recipe JSON here..."
+                    className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] p-3 font-mono text-[11px] text-white placeholder:text-zinc-500 focus:border-white/30 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={bpSaving}
+                    className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-zinc-200 disabled:opacity-50 cursor-pointer"
+                  >
+                    {bpSaving ? "Saving..." : "Save Blueprint Template"}
+                  </button>
+                </form>
+              )}
 
               {/* Vibe Filter Pills */}
               <div className="flex flex-wrap gap-2">
@@ -685,66 +1093,95 @@ export function CreatorStudio() {
               </div>
 
               {/* Template Cards with 9:16 Cover Preview Reels */}
-              <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-                {recipes
-                  .filter((r) => selectedVibe === "all" || r.vibeId === selectedVibe)
-                  .map((r) => (
-                    <div
-                      key={r.id}
-                      className="flex flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#111114] transition hover:border-white/20"
+              {recipes.filter((r) => selectedVibe === "all" || r.vibeId === selectedVibe).length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-white/15 bg-[#111114]/60 p-10 text-center space-y-3">
+                  <Film className="mx-auto h-8 w-8 text-zinc-500" />
+                  <h3 className="text-sm font-semibold text-white">No Blueprint Templates Yet</h3>
+                  <p className="mx-auto max-w-md text-xs text-zinc-400">
+                    Click <strong className="text-white">Extract Blueprint</strong> to upload any reference reel and save its pacing, cuts, and beat structure as a reusable template — or click <strong className="text-white">Add Blueprint JSON</strong>.
+                  </p>
+                  <div className="pt-2 flex flex-wrap justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setBpMode("extract")}
+                      className="rounded-lg bg-white px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-zinc-200 cursor-pointer"
                     >
-                      <div className="relative aspect-[9/14] max-h-[260px] w-full overflow-hidden bg-gradient-to-br from-zinc-900 via-[#0d1117] to-zinc-950 flex items-center justify-center">
-                        {r.previewUrl && (
-                          <video
-                            src={r.previewUrl}
-                            muted
-                            loop
-                            playsInline
-                            autoPlay
-                            onError={(e) => {
-                              e.currentTarget.style.display = "none";
+                      + Extract Blueprint from Reel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecipeId("auto");
+                        setStudioView("editor");
+                      }}
+                      className="rounded-lg border border-white/15 bg-[#0c0c0f] px-4 py-2 text-xs font-medium text-zinc-200 hover:border-white/30 cursor-pointer"
+                    >
+                      Open Engine Directly →
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                  {recipes
+                    .filter((r) => selectedVibe === "all" || r.vibeId === selectedVibe)
+                    .map((r) => (
+                      <div
+                        key={r.id}
+                        className="flex flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#111114] transition hover:border-white/20"
+                      >
+                        <div className="relative aspect-[9/14] max-h-[260px] w-full overflow-hidden bg-gradient-to-br from-zinc-900 via-[#0d1117] to-zinc-950 flex items-center justify-center">
+                          {r.previewUrl && (
+                            <video
+                              src={r.previewUrl}
+                              muted
+                              loop
+                              playsInline
+                              autoPlay
+                              onError={(e) => {
+                                e.currentTarget.style.display = "none";
+                              }}
+                              className="h-full w-full object-cover"
+                            />
+                          )}
+                          <div className="pointer-events-none absolute inset-0 flex flex-col justify-between bg-gradient-to-t from-black/80 via-transparent to-black/40 p-3">
+                            <div className="flex items-center justify-between">
+                              <span className="rounded bg-black/60 px-2 py-0.5 font-mono text-[10px] text-emerald-300 border border-emerald-500/30">
+                                {r.paceLabel || r.lifespan}
+                              </span>
+                              <span className="rounded bg-black/60 px-2 py-0.5 font-mono text-[10px] text-zinc-200">
+                                {r.target_sec}s · 9:16
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 text-[11px] text-zinc-200">
+                              <Play className="h-3.5 w-3.5 text-emerald-400" />
+                              <span>{r.recommendedClips || "4–8 clips"}</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-1 flex-col justify-between space-y-3 p-4">
+                          <div>
+                            <h3 className="text-sm font-semibold text-white">{r.name}</h3>
+                            <p className="mt-1 text-xs text-zinc-400 line-clamp-2">
+                              {r.tagline || "Saved Blueprint template."}
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRecipeId(r.id);
+                              setStudioView("editor");
                             }}
-                            className="h-full w-full object-cover"
-                          />
-                        )}
-                        <div className="pointer-events-none absolute inset-0 flex flex-col justify-between bg-gradient-to-t from-black/80 via-transparent to-black/40 p-3">
-                          <div className="flex items-center justify-between">
-                            <span className="rounded bg-black/60 px-2 py-0.5 font-mono text-[10px] text-emerald-300 border border-emerald-500/30">
-                              {r.paceLabel || r.lifespan}
-                            </span>
-                            <span className="rounded bg-black/60 px-2 py-0.5 font-mono text-[10px] text-zinc-200">
-                              {r.target_sec}s · 9:16
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1.5 text-[11px] text-zinc-200">
-                            <Play className="h-3.5 w-3.5 text-emerald-400" />
-                            <span>{r.recommendedClips || "4–8 clips"}</span>
-                          </div>
+                            className="w-full rounded-lg bg-white px-3 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 cursor-pointer"
+                          >
+                            Use Template →
+                          </button>
                         </div>
                       </div>
-
-                      <div className="flex flex-1 flex-col justify-between space-y-3 p-4">
-                        <div>
-                          <h3 className="text-sm font-semibold text-white">{r.name}</h3>
-                          <p className="mt-1 text-xs text-zinc-400 line-clamp-2">
-                            {r.tagline || "Beat-locked vertical reel template."}
-                          </p>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setRecipeId(r.id);
-                            setStudioView("editor");
-                          }}
-                          className="w-full rounded-lg bg-white px-3 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 cursor-pointer"
-                        >
-                          Use This Template →
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-              </div>
+                    ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -831,238 +1268,134 @@ export function CreatorStudio() {
 
           {tab === "studio" && studioView === "editor" && (
             <div className="grid gap-6 lg:grid-cols-12">
-              {/* Left Editor Controls */}
+              {/* Left Editor Controls (Exact ReelGenerator Engine Inputs) */}
               <div className="lg:col-span-7 space-y-5">
-                {/* 1. Clips Upload */}
-                <section className="rounded-xl border border-white/[0.07] bg-[#111114] p-5 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h2 className="text-sm font-semibold text-white">
-                        1. Clips &amp; Photos
-                      </h2>
-                      <p className="text-xs text-zinc-400">
-                        Upload 1–15 MP4, MOV, WebM, JPG, PNG, or WebP files.
-                      </p>
-                    </div>
-                    <span className="text-xs font-mono text-zinc-400">
-                      {clips.length} selected
-                    </span>
-                  </div>
-
-                  <label className="flex flex-col items-center justify-center rounded-xl border border-dashed border-white/15 bg-[#0c0c0f] p-6 text-center hover:border-white/30 transition cursor-pointer">
-                    <Upload className="h-6 w-6 text-zinc-400" />
-                    <span className="mt-2 text-xs font-medium text-white">
-                      Click to add videos or photos
-                    </span>
-                    <input
-                      type="file"
-                      multiple
-                      accept="video/mp4,video/quicktime,video/webm,image/jpeg,image/png,image/webp"
-                      className="hidden"
-                      onChange={(e) => {
-                        const files = Array.from(e.target.files ?? []);
-                        if (files.length > 0) {
-                          setClips((prev) => [...prev, ...files].slice(0, 15));
-                        }
-                      }}
-                    />
-                  </label>
-
-                  {clips.length > 0 && (
-                    <div className="space-y-1.5">
-                      {clips.map((file, idx) => (
-                        <div
-                          key={`${file.name}-${idx}`}
-                          className="flex items-center justify-between rounded-lg border border-white/[0.06] bg-[#0c0c0f] px-3 py-2 text-xs"
-                        >
-                          <span className="truncate text-zinc-200">{file.name}</span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setClips((prev) => prev.filter((_, i) => i !== idx))
-                            }
-                            className="text-zinc-500 hover:text-red-400 cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </section>
-
-                {/* 2. Music & Beat-Sync */}
                 <section className="rounded-xl border border-white/[0.07] bg-[#111114] p-5 space-y-4">
                   <div>
-                    <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-                      <Music className="h-4 w-4 text-emerald-400" />
-                      <span>2. Audio &amp; Beat-Sync</span>
+                    <h2 className="text-sm font-semibold text-white">
+                      Generate Reel (ReelGenerator Engine)
                     </h2>
                     <p className="text-xs text-zinc-400">
-                      Upload custom music (MP3/WAV/M4A) or use a built-in beat-locked track.
+                      Uses your selected blueprint/recipe and local footage folder to sync cuts to music beats.
                     </p>
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-[11px] font-medium text-zinc-300">
+                      Footage folder path *
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={folderPath}
+                        onChange={(e) => setFolderPath(e.target.value)}
+                        placeholder="C:\Users\you\footage\event-2024"
+                        className="flex-1 rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-emerald-400/50 focus:outline-none"
+                      />
+                      {desktopBridge?.pickFolderPath && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const picked = await desktopBridge.pickFolderPath?.();
+                            if (picked) setFolderPath(picked);
+                          }}
+                          className="rounded-lg border border-white/15 bg-[#0c0c0f] px-3 py-2 text-xs font-medium text-zinc-200 hover:border-white/30 cursor-pointer"
+                        >
+                          Browse
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-[11px] font-medium text-zinc-300">
+                      Music file path (beats sync cuts — drop .mp3/.wav in footage folder, or paste path here)
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={musicPath}
+                        onChange={(e) => setMusicPath(e.target.value)}
+                        placeholder="C:\Users\you\music\track.mp3  (or put audio file in footage folder)"
+                        className="flex-1 rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-emerald-400/50 focus:outline-none"
+                      />
+                      {desktopBridge?.pickAudioFile && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const picked = await desktopBridge.pickAudioFile();
+                            if (picked) setMusicPath(picked);
+                          }}
+                          className="rounded-lg border border-white/15 bg-[#0c0c0f] px-3 py-2 text-xs font-medium text-zinc-200 hover:border-white/30 cursor-pointer"
+                        >
+                          Browse
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div>
-                      <label className="mb-1.5 block text-[11px] text-zinc-400">
-                        Built-in Royalty-Free Track
-                      </label>
-                      <select
-                        value={audioFile ? "" : builtinTrackId}
-                        onChange={(e) => {
-                          setAudioFile(null);
-                          setBuiltinTrackId(e.target.value);
-                        }}
-                        className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2 text-xs text-white focus:border-white/30 focus:outline-none"
-                      >
-                        {BUILTIN_CAFE_TRACKS.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="mb-1.5 block text-[11px] text-zinc-400">
-                        Or Upload Custom Audio
-                      </label>
-                      <label className="flex items-center justify-between rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2 text-xs text-zinc-300 hover:border-white/25 cursor-pointer">
-                        <span className="truncate">
-                          {audioFile ? audioFile.name : "Choose MP3 / WAV / M4A"}
-                        </span>
-                        <Upload className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-                        <input
-                          type="file"
-                          accept="audio/mpeg,audio/mp3,audio/wav,audio/mp4,audio/aac,.mp3,.mpeg,.mpga,.wav,.m4a,.aac"
-                          className="hidden"
-                          onChange={(e) => setAudioFile(e.target.files?.[0] ?? null)}
-                        />
-                      </label>
-                    </div>
-                  </div>
-                </section>
-
-                {/* 3. Format, Color & Captions */}
-                <section className="rounded-xl border border-white/[0.07] bg-[#111114] p-5 space-y-4">
-                  <h2 className="text-sm font-semibold text-white">
-                    3. Style, Look &amp; Captions
-                  </h2>
-
-                  <div className="grid gap-3 sm:grid-cols-3">
-                    <div>
-                      <label className="mb-1.5 block text-[11px] text-zinc-400">
-                        Trend Recipe (JSON)
-                      </label>
-                      <select
-                        value={recipeId}
-                        onChange={(e) => setRecipeId(e.target.value)}
-                        className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2 text-xs text-white focus:border-white/30 focus:outline-none"
-                      >
-                        <option value="auto">Auto-Pick Best Recipe</option>
-                        {recipes.map((r) => (
-                          <option key={r.id} value={r.id}>
-                            {r.name} ({r.lifespan})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="mb-1.5 block text-[11px] text-zinc-400">
-                        Layout / Motion Override
-                      </label>
-                      <select
-                        value={style}
-                        onChange={(e) => setStyle(e.target.value as MotionStyle | "auto")}
-                        className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2 text-xs text-white focus:border-white/30 focus:outline-none"
-                      >
-                        {STYLE_OPTIONS.map((opt) => (
-                          <option key={opt.id} value={opt.id}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="mb-1.5 block text-[11px] text-zinc-400">
-                        Color Grade
-                      </label>
-                      <select
-                        value={look}
-                        onChange={(e) => setLook(e.target.value as ColorLook | "auto")}
-                        className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2 text-xs text-white focus:border-white/30 focus:outline-none"
-                      >
-                        {LOOK_OPTIONS.map((opt) => (
-                          <option key={opt.id} value={opt.id}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-
-                  <div className="grid gap-3 sm:grid-cols-3">
-                    <div>
-                      <label className="mb-1.5 block text-[11px] text-zinc-400">
-                        Creator Handle
+                      <label className="mb-1.5 block text-[11px] font-medium text-zinc-300">
+                        Brand name
                       </label>
                       <input
+                        type="text"
                         value={brandName}
                         onChange={(e) => setBrandName(e.target.value)}
-                        placeholder="e.g. @nodoubtcafe"
-                        className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2 text-xs text-white placeholder-zinc-500 focus:border-white/30 focus:outline-none"
-                      />
-                    </div>
-                    <div className="sm:col-span-2">
-                      <label className="mb-1.5 block text-[11px] text-zinc-400">
-                        Opening Hook (0–2.5s)
-                      </label>
-                      <input
-                        value={hook}
-                        onChange={(e) => setHook(e.target.value)}
-                        className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2 text-xs text-white focus:border-white/30 focus:outline-none"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="mb-1.5 block text-[11px] text-zinc-400">
-                      On-Screen Beat Captions (one per line)
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={captions}
-                      onChange={(e) => setCaptions(e.target.value)}
-                      className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2 text-xs text-white focus:border-white/30 focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="grid gap-3 sm:grid-cols-3">
-                    <div className="sm:col-span-2">
-                      <label className="mb-1.5 block text-[11px] text-zinc-400">
-                        Outro Call-To-Action
-                      </label>
-                      <input
-                        value={cta}
-                        onChange={(e) => setCta(e.target.value)}
-                        className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2 text-xs text-white focus:border-white/30 focus:outline-none"
+                        placeholder="MyBrand"
+                        className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-white/30 focus:outline-none"
                       />
                     </div>
                     <div>
-                      <label className="mb-1.5 block text-[11px] text-zinc-400">
-                        Accent Color
+                      <label className="mb-1.5 block text-[11px] font-medium text-zinc-300">
+                        Recipe ID (optional)
                       </label>
                       <input
-                        type="color"
-                        value={accentColor}
-                        onChange={(e) => setAccentColor(e.target.value)}
-                        className="h-9 w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-1 py-1 cursor-pointer"
+                        type="text"
+                        value={recipeId === "auto" ? "" : recipeId}
+                        onChange={(e) => setRecipeId(e.target.value || "auto")}
+                        placeholder="event-recap-v1"
+                        className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2.5 font-mono text-xs text-white placeholder:text-zinc-500 focus:border-white/30 focus:outline-none"
                       />
                     </div>
                   </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1.5 block text-[11px] font-medium text-zinc-300">
+                        Hook text (blank = no overlay)
+                      </label>
+                      <input
+                        type="text"
+                        value={hook}
+                        onChange={(e) => setHook(e.target.value)}
+                        placeholder="Sales Hackathon 2024"
+                        className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-white/30 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1.5 block text-[11px] font-medium text-zinc-300">
+                        CTA text (blank = no footer)
+                      </label>
+                      <input
+                        type="text"
+                        value={cta}
+                        onChange={(e) => setCta(e.target.value)}
+                        placeholder="Follow @brand for more"
+                        className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-white/30 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={submitting || (!folderPath.trim() && !desktopBridge)}
+                    onClick={() => startRender()}
+                    className="w-full rounded-lg bg-white px-4 py-2.5 text-xs font-semibold text-zinc-950 hover:bg-zinc-200 disabled:opacity-50 transition cursor-pointer"
+                  >
+                    {submitting ? "Generating..." : "Generate Reel"}
+                  </button>
                 </section>
               </div>
 
@@ -1152,6 +1485,100 @@ export function CreatorStudio() {
                   )}
                 </div>
               </div>
+            </div>
+          )}
+
+          {tab === "account" && (
+            <div className="space-y-6">
+              <div className="rounded-xl border border-white/[0.07] bg-[#111114] p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-white">Account &amp; Quota Settings</h2>
+                    <p className="text-xs text-zinc-400">
+                      Your cloud subscription, device bindings, and login credentials.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#0c0c0f] px-3 py-1.5 text-xs text-zinc-200 hover:border-white/30 cursor-pointer"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>Sign Out</span>
+                  </button>
+                </div>
+
+                {authUser ? (
+                  <div className="grid gap-4 sm:grid-cols-3">
+                    <div className="rounded-lg border border-white/[0.06] bg-[#0c0c0f] p-4">
+                      <div className="text-[11px] text-zinc-400">Creator</div>
+                      <div className="mt-1 text-sm font-semibold text-white">{authUser.name}</div>
+                      <div className="text-xs text-zinc-400">{authUser.email}</div>
+                    </div>
+                    <div className="rounded-lg border border-white/[0.06] bg-[#0c0c0f] p-4">
+                      <div className="text-[11px] text-zinc-400">Plan &amp; Monthly Quota</div>
+                      <div className="mt-1 text-sm font-semibold uppercase text-emerald-400">
+                        {authUser.plan} · {authUser.usedThisMonth} / {authUser.monthlyLimit}
+                      </div>
+                      <div className="mt-1 font-mono text-[11px] text-zinc-400">
+                        {authUser.licenseKey || licenseKey}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-white/[0.06] bg-[#0c0c0f] p-4">
+                      <div className="text-[11px] text-zinc-400">Bound Devices</div>
+                      <div className="mt-1 text-sm font-semibold text-white">
+                        {authUser.devices?.length ?? 1} / {authUser.maxDevices ?? 2}
+                      </div>
+                      <div className="text-xs text-zinc-500">Managed by Cloud Control</div>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-zinc-400">
+                    Currently in Web Demo Mode. Sign out and log in with your Email &amp; Password or License Key to view your cloud quota.
+                  </p>
+                )}
+              </div>
+
+              {authUser && (
+                <form
+                  onSubmit={handleChangePassword}
+                  className="rounded-xl border border-white/[0.07] bg-[#111114] p-6 space-y-4 max-w-lg"
+                >
+                  <h3 className="text-sm font-semibold text-white">
+                    {authUser.hasPassword ? "Change Password" : "Set Account Password"}
+                  </h3>
+                  {pwdMsg && (
+                    <div className="rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2 text-xs text-emerald-300">
+                      {pwdMsg}
+                    </div>
+                  )}
+                  {authUser.hasPassword && (
+                    <input
+                      type="password"
+                      required
+                      value={curPwd}
+                      onChange={(e) => setCurPwd(e.target.value)}
+                      placeholder="Current Password"
+                      className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:outline-none"
+                    />
+                  )}
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={newPwd}
+                    onChange={(e) => setNewPwd(e.target.value)}
+                    placeholder="New Password (min 6 characters)"
+                    className="w-full rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-white px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-zinc-200 cursor-pointer"
+                  >
+                    Save Password
+                  </button>
+                </form>
+              )}
             </div>
           )}
 

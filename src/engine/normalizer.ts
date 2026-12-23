@@ -17,31 +17,6 @@ export interface NormalizeInputParams {
   targetHeight?: number;
 }
 
-export async function probeNormalizedDuration(filePath: string): Promise<number | null> {
-  const ffprobeBin = process.env.FFPROBE_PATH || "ffprobe";
-  return new Promise<number | null>((resolve) => {
-    const child = spawn(ffprobeBin, [
-      "-v",
-      "error",
-      "-show_entries",
-      "format=duration",
-      "-of",
-      "default=noprint_wrappers=1:nokey=1",
-      filePath,
-    ]);
-    let out = "";
-    child.stdout.on("data", (d: Buffer) => {
-      out += d.toString();
-    });
-    child.on("error", () => resolve(null));
-    child.on("close", (code) => {
-      if (code !== 0) return resolve(null);
-      const val = parseFloat(out.trim());
-      resolve(Number.isFinite(val) && val > 0 ? val : null);
-    });
-  });
-}
-
 export async function runFfmpegCommand(
   args: string[],
   cwd: string
@@ -69,20 +44,26 @@ export async function runFfmpegCommand(
  * - Tonemaps HDR/HLG iPhone footage to SDR bt709
  * - Outputs yuv420p (+ 48kHz stereo audio if input has audio)
  */
-export async function normalizeMediaInput(
-  params: NormalizeInputParams
-): Promise<void> {
+/** HDR->SDR tonemap + subject-aware scale/crop to the target frame, as one filter chain. */
+export function buildScaleCropFilter(
+  params: Pick<NormalizeInputParams, "isHdr" | "cropFocusX" | "cropFocusY" | "targetWidth" | "targetHeight">
+): string {
   const cfg = getEncodeSettings();
   const w = params.targetWidth ?? cfg.width;
   const h = params.targetHeight ?? cfg.height;
   const fx = Math.min(0.85, Math.max(0.15, params.cropFocusX ?? 0.5));
   const fy = Math.min(0.85, Math.max(0.15, params.cropFocusY ?? 0.5));
-
   const hdrPrefix = params.isHdr
     ? "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,"
     : "";
+  return `${hdrPrefix}scale=${w}:${h}:force_original_aspect_ratio=increase:flags=lanczos,crop=${w}:${h}:(iw-${w})*${fx.toFixed(3)}:(ih-${h})*${fy.toFixed(3)},setsar=1`;
+}
 
-  const scaleAndCrop = `${hdrPrefix}scale=${w}:${h}:force_original_aspect_ratio=increase:flags=lanczos,crop=${w}:${h}:(iw-${w})*${fx.toFixed(3)}:(ih-${h})*${fy.toFixed(3)},setsar=1`;
+export async function normalizeMediaInput(
+  params: NormalizeInputParams
+): Promise<void> {
+  const cfg = getEncodeSettings();
+  const scaleAndCrop = buildScaleCropFilter(params);
 
   if (params.isImage) {
     const dur = Math.max(1, params.durationSec ?? 4.5);

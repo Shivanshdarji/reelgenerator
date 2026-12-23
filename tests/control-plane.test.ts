@@ -9,6 +9,7 @@ import {
   readControlDb,
   recordDesktopTelemetry,
   updateControlledUser,
+  updateUserPassword,
   updateVersionPolicy,
   verifyLicenseSession,
 } from "../src/engine/control-store";
@@ -38,6 +39,7 @@ describe("Cloud Control Plane", () => {
     const user = await createControlledUser({
       name: "Test Creator",
       email: "creator@test.dev",
+      password: "initial-password",
       plan: "pro",
       monthlyLimit: 2,
       maxDevices: 1,
@@ -47,16 +49,35 @@ describe("Cloud Control Plane", () => {
     expect(user.licenseKey).toMatch(/^APPDICE-/);
     expect(user.status).toBe("ACTIVE");
 
-    // 0. Auth Gate login check does NOT consume monthly quota
-    const sessionCheck = await verifyLicenseSession({
-      licenseKey: user.licenseKey,
+    // 0. Email + Password login check does NOT consume monthly quota
+    const emailLogin = await verifyLicenseSession({
+      email: "creator@test.dev",
+      password: "initial-password",
       deviceId: "dev-mac-1",
       deviceLabel: "MacBook Pro",
       appVersion: "1.0.0",
       dbPath,
     });
-    expect(sessionCheck.authorized).toBe(true);
-    expect(sessionCheck.user?.usedThisMonth).toBe(0);
+    expect(emailLogin.authorized).toBe(true);
+    expect(emailLogin.user?.usedThisMonth).toBe(0);
+
+    // Password change + verification
+    const pwdUpdate = await updateUserPassword({
+      licenseKey: user.licenseKey,
+      currentPassword: "initial-password",
+      newPassword: "new-secret-password",
+      dbPath,
+    });
+    expect(pwdUpdate.ok).toBe(true);
+
+    const newPwdLogin = await verifyLicenseSession({
+      email: "creator@test.dev",
+      password: "new-secret-password",
+      deviceId: "dev-mac-1",
+      appVersion: "1.0.0",
+      dbPath,
+    });
+    expect(newPwdLogin.authorized).toBe(true);
 
     // 1. Authorized render #1 succeeds and consumes quota
     const auth1 = await authorizeAndConsumeRender({

@@ -31,6 +31,7 @@ export async function POST(req: NextRequest) {
     action?: "create_user" | "update_version_policy";
     name?: string;
     email?: string;
+    password?: string;
     plan?: "starter" | "pro" | "agency";
     monthlyLimit?: number;
     maxDevices?: number;
@@ -58,6 +59,7 @@ export async function POST(req: NextRequest) {
   const user = await createControlledUser({
     name: body.name,
     email: body.email,
+    password: body.password,
     plan: body.plan,
     monthlyLimit: body.monthlyLimit,
     maxDevices: body.maxDevices,

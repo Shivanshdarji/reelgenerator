@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { statSync } from "node:fs";
 import path from "node:path";
 
 export type MediaOrientation = "vertical" | "horizontal" | "square";
@@ -30,6 +31,18 @@ export interface ScoredMediaAsset {
   cropFocusY: number;
   /** 64-bit difference hash (16-char hex) for near-duplicate detection */
   dhash64: string;
+  /** Recording start (ms since epoch) from a phone-style filename, else file mtime */
+  capturedAtMs?: number;
+}
+
+function captureTimeMs(filePath: string): number | undefined {
+  const m = path.basename(filePath).match(/(20\d{2})(\d{2})(\d{2})[_-]?(\d{2})(\d{2})(\d{2})/);
+  if (m) return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
+  try {
+    return statSync(filePath).mtimeMs;
+  } catch {
+    return undefined;
+  }
 }
 
 interface RawProbeResult {
@@ -371,6 +384,7 @@ export async function scoreMediaAssets(
       cropFocusX: Number(focusX.toFixed(3)),
       cropFocusY: Number(focusY.toFixed(3)),
       dhash64,
+      capturedAtMs: captureTimeMs(filePath),
     });
   }
 

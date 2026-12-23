@@ -17,6 +17,7 @@ export interface ControlledUserAccount {
   name: string;
   email: string;
   licenseKey: string;
+  passwordHash?: string;
   status: AccountStatus;
   plan: "starter" | "pro" | "agency";
   monthlyLimit: number;
@@ -124,9 +125,26 @@ export function generateLicenseKey(): string {
   return `APPDICE-${seg()}-${seg()}-${seg()}`;
 }
 
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${hash}`;
+}
+
+export function verifyPassword(password: string, storedHash?: string): boolean {
+  if (!storedHash || !storedHash.includes(":")) return false;
+  const [salt, keyHex] = storedHash.split(":");
+  if (!salt || !keyHex) return false;
+  const keyBuf = Buffer.from(keyHex, "hex");
+  const derived = crypto.scryptSync(password, salt, 64);
+  if (keyBuf.length !== derived.length) return false;
+  return crypto.timingSafeEqual(keyBuf, derived);
+}
+
 export async function createControlledUser(params: {
   name: string;
   email: string;
+  password?: string;
   plan?: "starter" | "pro" | "agency";
   monthlyLimit?: number;
   maxDevices?: number;
@@ -142,6 +160,7 @@ export async function createControlledUser(params: {
     name: params.name.trim(),
     email: params.email.trim().toLowerCase(),
     licenseKey: generateLicenseKey(),
+    passwordHash: params.password?.trim() ? hashPassword(params.password.trim()) : undefined,
     status: "ACTIVE",
     plan,
     monthlyLimit: params.monthlyLimit ?? defaultLimit,
@@ -345,18 +364,43 @@ async function validateAndTouchDevice(params: {
   return { ok: true, user };
 }
 
-/** Verify license + device + version for Auth Gate login without consuming monthly quota. */
+/** Verify license key OR email+password for Auth Gate login without consuming monthly quota. */
 export async function verifyLicenseSession(params: {
-  licenseKey: string;
+  licenseKey?: string;
+  email?: string;
+  password?: string;
   deviceId: string;
   deviceLabel?: string;
   appVersion: string;
   dbPath?: string;
 }): Promise<AuthorizeRenderResult> {
   const db = await readControlDb(params.dbPath);
+  let resolvedKey = params.licenseKey?.trim() || "";
+
+  if (!resolvedKey && params.email?.trim() && params.password) {
+    const cleanEmail = params.email.trim().toLowerCase();
+    const matched = db.users.find((u) => u.email.toLowerCase() === cleanEmail);
+    if (!matched || !verifyPassword(params.password, matched.passwordHash)) {
+      return {
+        authorized: false,
+        httpStatus: 401,
+        error: "Invalid email or password.",
+      };
+    }
+    resolvedKey = matched.licenseKey;
+  }
+
+  if (!resolvedKey) {
+    return {
+      authorized: false,
+      httpStatus: 400,
+      error: "Provide a license key or email and password.",
+    };
+  }
+
   const check = await validateAndTouchDevice({
     db,
-    licenseKey: params.licenseKey,
+    licenseKey: resolvedKey,
     deviceId: params.deviceId,
     deviceLabel: params.deviceLabel,
     appVersion: params.appVersion,
@@ -372,6 +416,30 @@ export async function verifyLicenseSession(params: {
     user: check.user,
     versionPolicy: db.versionPolicy,
   };
+}
+
+export async function updateUserPassword(params: {
+  licenseKey: string;
+  currentPassword?: string;
+  newPassword: string;
+  dbPath?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!params.newPassword || params.newPassword.trim().length < 6) {
+    return { ok: false, error: "New password must be at least 6 characters." };
+  }
+  const db = await readControlDb(params.dbPath);
+  const cleanKey = params.licenseKey.trim().toUpperCase();
+  const user = db.users.find((u) => u.licenseKey === cleanKey);
+  if (!user) return { ok: false, error: "Account not found." };
+
+  if (user.passwordHash && !verifyPassword(params.currentPassword || "", user.passwordHash)) {
+    return { ok: false, error: "Current password is incorrect." };
+  }
+
+  user.passwordHash = hashPassword(params.newPassword.trim());
+  user.updatedAt = new Date().toISOString();
+  await writeControlDb(db, params.dbPath);
+  return { ok: true };
 }
 
 export async function authorizeAndConsumeRender(params: {

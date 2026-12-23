@@ -223,7 +223,9 @@ export function buildSpeedRampFilterChain(params: {
     return `[${params.inputLabel}]setpts=PTS/${spd.toFixed(3)},fps=${params.fps}[${params.outputLabel}]`;
   }
 
-  const lines: string[] = [];
+  // A filter label can be consumed once, so give every ramp piece its own copy of the input
+  const copies = params.segments.map((_, i) => `[${params.inputLabel}_c${i}]`);
+  const lines: string[] = [`[${params.inputLabel}]split=${copies.length}${copies.join("")}`];
   const segLabels: string[] = [];
   let cursor = 0;
 
@@ -239,7 +241,7 @@ export function buildSpeedRampFilterChain(params: {
     const lbl = `${params.inputLabel}_sr${i}`;
     segLabels.push(`[${lbl}]`);
     lines.push(
-      `[${params.inputLabel}]trim=start=${start.toFixed(3)}:end=${end.toFixed(3)},setpts=(PTS-STARTPTS)/${seg.speed.toFixed(3)},fps=${params.fps}[${lbl}]`
+      `${copies[i]}trim=start=${start.toFixed(3)}:end=${end.toFixed(3)},setpts=(PTS-STARTPTS)/${seg.speed.toFixed(3)},fps=${params.fps}[${lbl}]`
     );
   }
 

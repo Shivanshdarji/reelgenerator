@@ -121,6 +121,21 @@ export const TransitionSpecSchema = z.discriminatedUnion("type", [
   }),
 ]);
 
+export const SHOT_TYPES = ["wide", "medium", "close", "any"] as const;
+export const SHOT_SUBJECTS = [
+  "crowd", "speaker", "stage", "people", "group", "activity",
+  "product", "venue", "detail", "any",
+] as const;
+
+export const TimelineEntrySchema = z.object({
+  t: z.number().min(0),
+  slot: z.string().optional(),
+  shot: z.enum(SHOT_TYPES).default("any"),
+  subject: z.enum(SHOT_SUBJECTS).default("any"),
+  look: z.enum(["normal", "bw", "invert"]).default("normal"),
+  fx: z.enum(["none", "whip", "flash", "zoom"]).default("none"),
+});
+
 export const RecipeSchema = z
   .object({
     id: z
@@ -280,6 +295,8 @@ export const RecipeSchema = z
       ]),
       cta_pattern: z.string().min(2).max(120),
     }),
+    /** Cut-by-cut timeline copied from the reference reel; when present it drives cut timing and shot choice. */
+    timeline: z.array(TimelineEntrySchema).max(400).optional(),
   })
   .superRefine((recipe, ctx) => {
     // Ensure unique slot IDs
@@ -330,3 +347,6 @@ export type Recipe = z.infer<typeof RecipeSchema>;
 export type RecipeSlot = z.infer<typeof RecipeSlotSchema>;
 export type EffectRef = z.infer<typeof EffectRefSchema>;
 export type TransitionSpec = z.infer<typeof TransitionSpecSchema>;
+export type TimelineEntry = z.infer<typeof TimelineEntrySchema>;
+export type ShotType = (typeof SHOT_TYPES)[number];
+export type ShotSubject = (typeof SHOT_SUBJECTS)[number];

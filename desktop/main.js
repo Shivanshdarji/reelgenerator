@@ -9,7 +9,18 @@ const { autoUpdater } = require("electron-updater");
 
 const execFileAsync = promisify(execFile);
 
-const CLOUD_API_URL = process.env.APPDICE_CLOUD_URL || "http://localhost:3000";
+function resolveCloudUrl() {
+  if (process.env.APPDICE_CLOUD_URL) return process.env.APPDICE_CLOUD_URL;
+  try {
+    const cfg = require("./config.json");
+    if (cfg && cfg.cloudUrl) return cfg.cloudUrl;
+  } catch {
+    // fallback
+  }
+  return "http://localhost:3001";
+}
+
+const CLOUD_API_URL = resolveCloudUrl();
 const APP_VERSION = require("./package.json").version;
 const MEDIA_EXTS = new Set([".mp4", ".mov", ".webm", ".mkv", ".jpg", ".jpeg", ".png", ".webp"]);
 
@@ -220,6 +231,14 @@ ipcMain.handle("reel:pick-media-folder", async () => {
   });
   if (result.canceled || !result.filePaths[0]) return [];
   return scanFolderForMedia(result.filePaths[0], [], 30);
+});
+
+ipcMain.handle("reel:pick-folder-path", async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: "Select Footage Folder",
+    properties: ["openDirectory"],
+  });
+  return result.canceled ? null : result.filePaths[0] || null;
 });
 
 ipcMain.handle("reel:pick-audio-file", async () => {

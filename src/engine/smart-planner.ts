@@ -1,9 +1,8 @@
 import path from "node:path";
+import type { ClipTag } from "./ai-director";
 import { hammingDistanceHex64, type ScoredMediaAsset } from "./media-scorer";
-import type { Recipe, RecipeSlot } from "./recipe-schema";
-import { buildFlowSlots, optimizeShotFlow } from "./shot-flow";
+import type { Recipe, RecipeSlot, TimelineEntry } from "./recipe-schema";
 import type { CreatorReelScript } from "./types";
-import { string } from "zod";
 
 export interface PlannedSlotAssignment {
   slotId: string;
@@ -22,6 +21,8 @@ export interface PlannedSlotAssignment {
   cropFocusY: number;
   needsKenBurns: boolean;
   isDropBeat: boolean;
+  look?: TimelineEntry["look"];
+  fx?: TimelineEntry["fx"];
 }
 
 export interface PlannedReelBlueprint {
@@ -38,174 +39,193 @@ export interface PlannedReelBlueprint {
 }
 
 const FPS = 30;
+/** Source seconds reserved per output second: covers the 1.15x B-roll speed-up and intro ramps up to 1.5x. */
+export const SRC_RESERVE = 1.5;
 
 function snapToFrameSec(sec: number): number {
   const frames = Math.max(1, Math.round(sec * FPS));
   return Number((frames / FPS).toFixed(4));
 }
 
-function selectAssetForSlot(params: {
+export interface PlanSegment {
   slot: RecipeSlot;
-  candidates: ScoredMediaAsset[];
-  recentAssetIndices: number[];
-  minGap: number;
-  duplicateMap: Map<number, number>;
-}): { asset: ScoredMediaAsset; reused: boolean } {
-  const { slot, candidates, recentAssetIndices, minGap, duplicateMap } = params;
+  startSec: number;
+  endSec: number;
+  cue?: TimelineEntry;
+}
 
-  const recentSet = new Set(recentAssetIndices.slice(-minGap));
-  const recentRoots = new Set(
-    Array.from(recentSet).map((idx) => duplicateMap.get(idx) ?? idx)
-  );
-
-  const kindFiltered = candidates.filter((c) => {
-    if (slot.kind === "video") return !c.isImage;
-    if (slot.kind === "photo") return c.isImage;
-    return true;
-  });
-  const pool = kindFiltered.length > 0 ? kindFiltered : candidates;
-
-  const freshPool = pool.filter((c) => {
-    const root = duplicateMap.get(c.index) ?? c.index;
-    return !recentSet.has(c.index) && !recentRoots.has(root);
-  });
-  const freshAnyKindPool = candidates.filter((c) => {
-    const root = duplicateMap.get(c.index) ?? c.index;
-    return !recentSet.has(c.index) && !recentRoots.has(root);
-  });
-  const nonRecentPool = candidates.filter((c) => !recentSet.has(c.index));
-  const activePool =
-    freshPool.length > 0
-      ? freshPool
-      : freshAnyKindPool.length > 0
-        ? freshAnyKindPool
-        : nonRecentPool;
-
-  if (activePool.length === 0) {
-    // All unique assets appeared within minGap; pick least-recently-used directly
-    const lru = [...candidates].sort(
-      (a, b) =>
-        recentAssetIndices.lastIndexOf(a.index) -
-        recentAssetIndices.lastIndexOf(b.index)
-    )[0];
-    return {
-      asset: lru,
-      reused: recentSet.has(lru.index),
-    };
+function nearestBeat(beats: number[], t: number, lo: number, hi: number): number | null {
+  let best: number | null = null;
+  for (const b of beats) {
+    if (b < lo || b > hi) continue;
+    if (best === null || Math.abs(b - t) < Math.abs(best - t)) best = b;
   }
+  return best;
+}
 
-  const sorted = [...activePool].sort((a, b) => {
-    switch (slot.selection_rule) {
-      case "highest_score_motion":
-        return b.motion * 60 + b.qualityScore - (a.motion * 60 + a.qualityScore);
-      case "high_sharpness":
-        return b.sharpness * 70 + b.qualityScore - (a.sharpness * 70 + a.qualityScore);
-      case "bright_establishing":
-        return b.exposure * 50 + b.qualityScore - (a.exposure * 50 + a.qualityScore);
-      case "payoff_climax":
-        return b.qualityScore + (b.isImage ? 0 : 12) - (a.qualityScore + (a.isImage ? 0 : 12));
-      default:
-        return b.qualityScore - a.qualityScore;
-    }
-  });
-
-  const chosen = sorted[0];
+function cueSlot(recipe: Recipe, cue: TimelineEntry): RecipeSlot {
+  const named = cue.slot ? recipe.slots.find((s) => s.id === cue.slot) : undefined;
+  if (named) return named;
   return {
-    asset: chosen,
-    reused: recentSet.has(chosen.index),
+    id: "seg",
+    kind: "video_or_photo",
+    min_duration_sec: 0.25,
+    max_duration_sec: 25,
+    selection_rule:
+      cue.shot === "wide" ? "bright_establishing" : cue.shot === "close" ? "subject_closeup" : "any_unique",
+    required: true,
   };
 }
 
 /**
- * Generates snapped beat-aligned cut durations clamped between min_cut_sec and
- * min(max_cut_sec, max_clip_hold_sec) so no clip can ever hang for 9s accidentally.
+ * Cut plan. Timeline recipes replay the reference reel's own cut points, nudged onto the nearest
+ * beat. Other recipes walk their slots in order (hook, body slots repeated, tag last), giving each
+ * slot a length inside its own min/max range that ends on a beat whenever one is in range.
  */
-export function buildRecipeCutDurations(params: {
+export function buildPlanSegments(params: {
   recipe: Recipe;
   targetDurationSec: number;
   bpm: number;
   spikesSec?: number[];
   beatGridSec?: number[];
-}): { durationsSec: number[]; spikeSynced: boolean } {
-  const { recipe, targetDurationSec, bpm, spikesSec, beatGridSec } = params;
+}): { segments: PlanSegment[]; spikeSynced: boolean } {
+  const { recipe, targetDurationSec: target, bpm } = params;
+  const heard = Array.from(new Set([...(params.spikesSec ?? []), ...(params.beatGridSec ?? [])])).sort(
+    (a, b) => a - b
+  );
+  const spikeSynced = heard.length >= 2;
+  const beatSec = 60 / Math.max(80, Math.min(165, bpm || 120));
+  const beats = spikeSynced
+    ? heard
+    : Array.from({ length: Math.ceil(target / beatSec) + 1 }, (_, k) => k * beatSec);
+  const segments: PlanSegment[] = [];
+
+  if (recipe.timeline && recipe.timeline.length >= 2) {
+    const tol = recipe.cut_pattern.snap_tolerance_ms / 1000;
+    const cues = recipe.timeline.filter((c) => c.t < target - 0.25);
+    const starts = [0];
+    for (const cue of cues.slice(1)) {
+      const snapped = nearestBeat(beats, cue.t, cue.t - tol, cue.t + tol) ?? cue.t;
+      starts.push(snapToFrameSec(Math.max(starts[starts.length - 1] + 0.2, snapped)));
+    }
+    for (let i = 0; i < cues.length; i++) {
+      const endSec = i + 1 < starts.length ? starts[i + 1] : snapToFrameSec(target);
+      segments.push({ slot: cueSlot(recipe, cues[i]), startSec: starts[i], endSec, cue: cues[i] });
+    }
+    const last = segments[segments.length - 1];
+    if (segments.length > 1 && last.endSec - last.startSec < 0.25) {
+      segments.pop();
+      segments[segments.length - 1].endSec = last.endSec;
+    }
+    return { segments, spikeSynced };
+  }
+
   const maxHold = recipe.allow_long_hold
     ? recipe.cut_pattern.max_cut_sec
     : Math.min(recipe.cut_pattern.max_cut_sec, recipe.max_clip_hold_sec);
-  const minCut = recipe.cut_pattern.min_cut_sec;
-
-  if (recipe.cut_pattern.mode === "fixed" && recipe.cut_pattern.fixed_interval_sec) {
-    const step = Math.min(maxHold, Math.max(minCut, recipe.cut_pattern.fixed_interval_sec));
-    const count = Math.max(2, Math.round(targetDurationSec / step));
-    const durations = Array.from({ length: count }, () => snapToFrameSec(step));
-    return { durationsSec: durations, spikeSynced: false };
-  }
-
-  const candidates = Array.from(
-    new Set([...(spikesSec ?? []), ...(beatGridSec ?? [])])
-  )
-    .filter((t) => t > 0.25 && t < targetDurationSec - 0.25)
-    .sort((a, b) => a - b);
-
-  const boundaries: number[] = [0];
-  const dropTime = targetDurationSec * recipe.cut_pattern.drop_timestamp_ratio;
-
-  if (candidates.length >= 2) {
-    for (const hit of candidates) {
-      const prev = boundaries[boundaries.length - 1];
-      const delta = hit - prev;
-      const localMin =
-        recipe.cut_pattern.mode === "accelerating" && hit >= dropTime
-          ? Math.max(0.35, minCut * 0.85)
-          : minCut;
-
-      if (delta >= localMin) {
-        // Subdivide if the beat gap exceeds maxHold
-        if (delta > maxHold) {
-          const steps = Math.ceil(delta / maxHold);
-          const piece = delta / steps;
-          for (let s = 1; s < steps; s++) {
-            boundaries.push(snapToFrameSec(prev + piece * s));
-          }
-        }
-        boundaries.push(snapToFrameSec(hit));
-      }
-    }
-  } else {
-    const beatSec = 60 / Math.max(80, Math.min(165, bpm || 120));
-    const step = Math.min(maxHold, Math.max(minCut, beatSec * 2));
-    let cur = step;
-    while (cur < targetDurationSec - 0.3) {
-      boundaries.push(snapToFrameSec(cur));
-      cur += step;
-    }
-  }
-
-  // Ensure the final segment never exceeds maxHold
-  const last = boundaries[boundaries.length - 1];
-  const tail = targetDurationSec - last;
-  if (tail > maxHold) {
-    const steps = Math.ceil(tail / maxHold);
-    const piece = tail / steps;
-    for (let s = 1; s < steps; s++) {
-      boundaries.push(snapToFrameSec(last + piece * s));
-    }
-  }
-  if (targetDurationSec - boundaries[boundaries.length - 1] >= 0.35) {
-    boundaries.push(snapToFrameSec(targetDurationSec));
-  } else {
-    boundaries[boundaries.length - 1] = snapToFrameSec(targetDurationSec);
-  }
-
-  const durationsSec: number[] = [];
-  for (let i = 1; i < boundaries.length; i++) {
-    const d = snapToFrameSec(boundaries[i] - boundaries[i - 1]);
-    if (d >= 0.25) durationsSec.push(d);
-  }
-
-  return {
-    durationsSec,
-    spikeSynced: candidates.length >= 2,
+  const range = (s: RecipeSlot): [number, number] => {
+    const lo = Math.min(maxHold, Math.max(recipe.cut_pattern.min_cut_sec, s.min_duration_sec));
+    return [lo, Math.max(lo, Math.min(maxHold, s.max_duration_sec))];
   };
+  let cursor = 0;
+  const place = (slot: RecipeSlot, lo: number, hi: number) => {
+    const want = (lo + hi) / 2;
+    const end = snapToFrameSec(nearestBeat(beats, cursor + want, cursor + lo, cursor + hi) ?? cursor + want);
+    segments.push({ slot, startSec: cursor, endSec: end });
+    cursor = end;
+  };
+
+  const [first, ...rest] = recipe.slots;
+  const tag = rest.length > 0 ? rest[rest.length - 1] : first;
+  const middle = rest.slice(0, -1);
+  const [tagLo, tagHi] = range(tag);
+  place(first, ...range(first));
+  for (let k = 0; middle.length > 0 && target - cursor > tagHi; k++) {
+    const slot = middle[k % middle.length];
+    const [lo, hi] = range(slot);
+    const room = target - cursor - tagLo;
+    if (room < 0.25) break;
+    place(slot, Math.min(lo, room), Math.min(hi, room));
+  }
+  if (target - cursor >= 0.25) {
+    segments.push({ slot: tag, startSec: cursor, endSec: snapToFrameSec(target) });
+  } else {
+    segments[segments.length - 1].endSec = snapToFrameSec(target);
+  }
+  return { segments, spikeSynced };
+}
+
+export function buildRecipeCutDurations(params: Parameters<typeof buildPlanSegments>[0]): {
+  durationsSec: number[];
+  spikeSynced: boolean;
+} {
+  const { segments, spikeSynced } = buildPlanSegments(params);
+  return {
+    durationsSec: segments.map((s) => snapToFrameSec(s.endSec - s.startSec)),
+    spikeSynced,
+  };
+}
+
+function ruleScore(rule: RecipeSlot["selection_rule"], a: ScoredMediaAsset): number {
+  switch (rule) {
+    case "highest_score_motion":
+      return a.motion * 60 + a.qualityScore;
+    case "high_sharpness":
+      return a.sharpness * 70 + a.qualityScore;
+    case "bright_establishing":
+      return a.exposure * 50 + a.qualityScore;
+    case "payoff_climax":
+      return a.qualityScore + (a.isImage ? 0 : 12);
+    default:
+      return a.qualityScore;
+  }
+}
+
+/** Semantic fit from the AI tagger: right shot size and subject for this beat of the edit. */
+function tagScore(seg: PlanSegment, tag: ClipTag | undefined): number {
+  if (!tag) return 0;
+  let s = tag.quality * 40 - (tag.usable ? 0 : 150);
+  const cue = seg.cue;
+  if (cue && cue.shot !== "any") s += tag.shot === cue.shot ? 30 : -10;
+  if (cue && cue.subject !== "any" && tag.subject === cue.subject) s += 35;
+  const rule = seg.slot.selection_rule;
+  if (rule === "payoff_climax" && ["group", "crowd", "stage"].includes(tag.subject)) s += 30;
+  if (rule === "bright_establishing" && tag.shot === "wide") s += 20;
+  if (rule === "subject_closeup" && tag.shot === "close") s += 20;
+  return s;
+}
+
+/** Start inside the clip: prefer the tagged best moment, else the middle; never reuse footage already shown. */
+function pickInPoint(
+  a: ScoredMediaAsset,
+  srcNeed: number,
+  used: Array<[number, number]>,
+  preferStart: number | null
+): number {
+  if (a.isImage) return 0;
+  const room = a.durationSec - srcNeed;
+  if (room <= 0.05) return 0;
+  const lo = Math.min(0.5, room);
+  const hi = Math.max(lo, room - 0.15);
+  const clamp = (x: number) => Math.min(hi, Math.max(lo, x));
+  const mid = lo + (hi - lo) * 0.4;
+  const spread = Array.from({ length: 11 }, (_, k) => lo + ((hi - lo) * k) / 10).sort(
+    (x, y) => Math.abs(x - mid) - Math.abs(y - mid)
+  );
+  const cands = preferStart === null ? spread : [clamp(preferStart), ...spread];
+  const overlap = (s: number) =>
+    used.reduce((acc, [u0, u1]) => acc + Math.max(0, Math.min(s + srcNeed, u1) - Math.max(s, u0)), 0);
+  let best = cands[0];
+  let bestOverlap = Infinity;
+  for (const c of cands) {
+    const ov = overlap(c);
+    if (ov < bestOverlap - 1e-6) {
+      best = c;
+      bestOverlap = ov;
+    }
+    if (ov === 0) break;
+  }
+  return Number(best.toFixed(2));
 }
 
 function cleanFilenamePhrase(filename: string): string {
@@ -339,6 +359,7 @@ export function planReelFromRecipe(params: {
   bpm?: number;
   spikesSec?: number[];
   beatGridSec?: number[];
+  tags?: Map<number, ClipTag>;
 }): PlannedReelBlueprint {
   const {
     recipe,
@@ -350,6 +371,7 @@ export function planReelFromRecipe(params: {
     bpm = 120,
     spikesSec,
     beatGridSec,
+    tags,
   } = params;
 
   if (assets.length === 0) {
@@ -374,7 +396,7 @@ export function planReelFromRecipe(params: {
     duplicateMap.set(i, root);
   }
 
-  const { durationsSec, spikeSynced } = buildRecipeCutDurations({
+  const { segments, spikeSynced } = buildPlanSegments({
     recipe,
     targetDurationSec: recipe.duration.target_sec,
     bpm,
@@ -382,64 +404,81 @@ export function planReelFromRecipe(params: {
     beatGridSec,
   });
 
+  const rootOf = (idx: number) => duplicateMap.get(idx) ?? idx;
+
+  // Clips recorded less than a minute apart usually show the same moment: spread moments across the reel.
+  const sceneOf = new Map<number, number>();
+  const timed = assets
+    .filter((a) => a.capturedAtMs !== undefined)
+    .sort((x, y) => x.capturedAtMs! - y.capturedAtMs!);
+  timed.forEach((a, k) => {
+    const prev = timed[k - 1];
+    const gap = prev ? a.capturedAtMs! - (prev.capturedAtMs! + prev.durationSec * 1000) : 0;
+    sceneOf.set(a.index, (prev ? sceneOf.get(prev.index)! : 0) + (gap > 60_000 ? 1 : 0));
+  });
+  const sceneUse = new Map<number, number>();
+  const spentSec = (idx: number) => (usedRanges.get(idx) ?? []).reduce((acc, [a0, a1]) => acc + (a1 - a0), 0);
+  const usage = new Map<number, number>();
+  const usedRanges = new Map<number, Array<[number, number]>>();
   const recentIndices: number[] = [];
-  const usedWindowCursor = new Map<number, number>();
   const slots: PlannedSlotAssignment[] = [];
   const dropTime = recipe.duration.target_sec * recipe.cut_pattern.drop_timestamp_ratio;
-  let accumSec = 0;
 
-  for (let i = 0; i < durationsSec.length; i++) {
-    const dur = durationsSec[i];
-    const frames = Math.max(8, Math.round(dur * FPS));
-    const exactDur = Number((frames / FPS).toFixed(4));
-    const slotTemplate =
-      i === 0
-        ? recipe.slots[0]
-        : recipe.slots[1 + ((i - 1) % Math.max(1, recipe.slots.length - 1))];
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const startFrame = Math.round(seg.startSec * FPS);
+    const frames = Math.max(6, Math.round(seg.endSec * FPS) - startFrame);
+    const durationSec = Number((frames / FPS).toFixed(4));
+    const srcNeed = durationSec * SRC_RESERVE;
 
-    const { asset, reused } = selectAssetForSlot({
-      slot: slotTemplate,
-      candidates: assets,
-      recentAssetIndices: recentIndices,
-      minGap: recipe.min_unique_clip_gap,
-      duplicateMap,
-    });
+    // ponytail: greedy per-cut pick; a global assignment solver if greedy starves late cuts
+    const recentRoots = new Set(recentIndices.slice(-recipe.min_unique_clip_gap).map(rootOf));
+    const kindOk = (a: ScoredMediaAsset) =>
+      seg.slot.kind === "video" ? !a.isImage : seg.slot.kind === "photo" ? a.isImage : true;
+    // The closing payoff may bring back the best shot (the reference reels end that way), never back-to-back
+    const repeatOk = i === segments.length - 1 && seg.slot.selection_rule === "payoff_climax";
+    const recent = repeatOk ? new Set(recentIndices.slice(-1).map(rootOf)) : recentRoots;
+    let asset = assets[0];
+    let bestScore = -Infinity;
+    for (const a of assets) {
+      const score =
+        ruleScore(seg.slot.selection_rule, a) +
+        tagScore(seg, tags?.get(a.index)) -
+        (repeatOk ? 0 : (usage.get(rootOf(a.index)) ?? 0) * 18) -
+        (recent.has(rootOf(a.index)) ? 500 : 0) -
+        (sceneOf.has(a.index) ? (sceneUse.get(sceneOf.get(a.index)!) ?? 0) * 8 : 0) -
+        (i > 0 && sceneOf.has(a.index) && sceneOf.get(a.index) === sceneOf.get(slots[i - 1].assetIndex) ? 60 : 0) -
+        (kindOk(a) ? 0 : 200) -
+        (a.isImage ? 0 : Math.max(0, srcNeed - a.durationSec) * 30) -
+        // footage already shown: a 90s clip has fresh moments left, a 1.5s clip does not
+        (a.isImage ? 0 : Math.min(1, spentSec(a.index) / a.durationSec) * 120);
+      if (score > bestScore) {
+        bestScore = score;
+        asset = a;
+      }
+    }
 
-    if (reused && assets.length > 1) {
+    if (recentRoots.has(rootOf(asset.index)) && assets.length > 1) {
       warnings.push(
         `Clip "${asset.filename}" reused within min_unique_clip_gap=${recipe.min_unique_clip_gap} due to limited unique clips.`
       );
     }
-
+    usage.set(rootOf(asset.index), (usage.get(rootOf(asset.index)) ?? 0) + 1);
+    const scene = sceneOf.get(asset.index);
+    if (scene !== undefined) sceneUse.set(scene, (sceneUse.get(scene) ?? 0) + 1);
     recentIndices.push(asset.index);
 
-    // Slice non-overlapping temporal window if a video must be used more than once
-    let inSec = i === 0 ? asset.bestStartSec : usedWindowCursor.get(asset.index) ?? 0;
-    if (!asset.isImage) {
-      if (inSec + exactDur > asset.durationSec) {
-        // ponytail: stagger in-point on wrap so reused clips show different footage
-        const usableRange = Math.max(0, asset.durationSec - exactDur);
-        const reuseCount = recentIndices.filter((idx) => idx === asset.index).length;
-        inSec = usableRange > 0.1
-          ? Number(((reuseCount * usableRange * 0.618) % usableRange).toFixed(2))
-          : 0;
-      }
-      usedWindowCursor.set(
-        asset.index,
-        Number(Math.min(asset.durationSec, inSec + exactDur + 0.5).toFixed(2))
-      );
-    } else {
-      inSec = 0;
-    }
+    const tag = tags?.get(asset.index);
+    const preferStart = tag ? tag.bestSec - durationSec * 0.3 : i === 0 ? asset.bestStartSec : null;
+    const ranges = usedRanges.get(asset.index) ?? [];
+    const inSec = pickInPoint(asset, srcNeed, ranges, preferStart);
+    ranges.push([inSec, inSec + srcNeed]);
+    usedRanges.set(asset.index, ranges);
 
-    const startSec = Number(accumSec.toFixed(4));
-    const endSec = Number((accumSec + exactDur).toFixed(4));
-    accumSec = endSec;
-
-    const isDropBeat = startSec <= dropTime && endSec >= dropTime;
-
+    const startSec = Number((startFrame / FPS).toFixed(4));
+    const endSec = Number(((startFrame + frames) / FPS).toFixed(4));
     slots.push({
-      slotId: `${slotTemplate.id}_${i + 1}`,
+      slotId: `${seg.slot.id}_${i + 1}`,
       assetIndex: asset.index,
       filePath: asset.filePath,
       filename: asset.filename,
@@ -447,49 +486,31 @@ export function planReelFromRecipe(params: {
       isHdr: asset.isHdr,
       srcFps: asset.fps,
       inSec,
-      durationSec: exactDur,
+      durationSec,
       frames,
       startSec,
       endSec,
       cropFocusX: asset.cropFocusX,
       cropFocusY: asset.cropFocusY,
-      needsKenBurns: asset.isImage || asset.durationSec < exactDur,
-      isDropBeat,
+      needsKenBurns: asset.isImage || asset.durationSec < durationSec,
+      isDropBeat: startSec <= dropTime && endSec >= dropTime,
+      look: seg.cue?.look,
+      fx: seg.cue?.fx,
     });
   }
-
-  // Post-assignment: optimize slot ordering for visual flow (keep hook + CTA locked)
-  if (slots.length >= 4) {
-    const flowSlots = buildFlowSlots(
-      slots.map((s) => {
-        const asset = assets.find((a) => a.index === s.assetIndex)!;
-        return asset;
-      })
-    );
-    const reorder = optimizeShotFlow(flowSlots);
-    if (reorder.some((v, i) => v !== i)) {
-      const reorderedSlots = reorder.map((i) => slots[i]);
-      // Recalculate start/end times after reordering
-      let runningTime = 0;
-      for (const slot of reorderedSlots) {
-        slot.startSec = Number(runningTime.toFixed(4));
-        slot.endSec = Number((runningTime + slot.durationSec).toFixed(4));
-        runningTime = slot.endSec;
-      }
-      slots.length = 0;
-      slots.push(...reorderedSlots);
-    }
-  }
+  const accumSec = slots[slots.length - 1].endSec;
 
   // Content-grounded hook & captions — skip when filenames yield nothing useful
+  // userHook === "" means user explicitly wants no text; undefined means auto-generate
   const topLabel = cleanFilenamePhrase(slots[0].filename);
   const hook =
-    userHook?.trim() ||
-    (topLabel
-      ? recipe.text_templates.hook_pattern
-          .replace("{action_hook}", `${brandName}: ${topLabel}`)
-          .replace("{brand_handle}", brandName)
-      : brandName || "");
+    userHook !== undefined
+      ? userHook
+      : (topLabel
+          ? recipe.text_templates.hook_pattern
+              .replace("{action_hook}", `${brandName}: ${topLabel}`)
+              .replace("{brand_handle}", brandName)
+          : brandName || "");
 
   const sceneCaptions =
     userCaptions && userCaptions.length > 0
@@ -500,8 +521,9 @@ export function planReelFromRecipe(params: {
         .filter(Boolean);
 
   const cta =
-    userCta?.trim() ||
-    recipe.text_templates.cta_pattern.replace("{brand_handle}", brandName);
+    userCta !== undefined
+      ? userCta
+      : recipe.text_templates.cta_pattern.replace("{brand_handle}", brandName);
 
   const script: CreatorReelScript = {
     hook,

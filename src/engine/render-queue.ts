@@ -6,6 +6,7 @@ import { verifyFfmpegCapabilities } from "./ffmpeg-capabilities";
 import { synthesizeCafeTrackWav, getBuiltinCafeTrack } from "./builtin-audio";
 import { analyzeAudioSpikes, extractTimedWordsViaApi } from "./audio-analyzer";
 import { scoreMediaAssets } from "./media-scorer";
+import { tagClips } from "./ai-director";
 import { loadAllRecipes } from "./recipe-loader";
 import { chooseRecipeForMedia, planReelFromRecipe } from "./smart-planner";
 import { compileAndRenderRecipe } from "./recipe-compiler";
@@ -150,10 +151,15 @@ async function processNextInQueue() {
     const { recipes } = await loadAllRecipes();
     if (!isLegacyMultiPanel && recipes.length > 0 && (input.recipeId || input.style === "auto")) {
       const scored = await scoreMediaAssets(input.clipPaths);
+      // Analyze the whole track: recipes run up to 75s, and cuts past the analyzed window lose beat sync.
       const audioInfo = resolvedAudioPath
-        ? await analyzeAudioSpikes(resolvedAudioPath, 30)
+        ? await analyzeAudioSpikes(resolvedAudioPath, 90)
         : null;
-      const timedWords = resolvedAudioPath
+      const requested = recipes.find((r) => r.id === input.recipeId);
+      // Only transcribe when the recipe captions speech; otherwise Whisper would burn song lyrics onto B-roll.
+      const wantsSpeech =
+        !requested || requested.text_templates.body_caption_source === "whisper_or_visual_beats";
+      const timedWords = resolvedAudioPath && wantsSpeech
         ? await extractTimedWordsViaApi({
             mediaPath: resolvedAudioPath,
             workDir: input.workDir,
@@ -182,8 +188,14 @@ async function processNextInQueue() {
           : selectedRecipe;
       finalRecipeId = recipe.id;
 
+      const tags = await tagClips(scored, async (done, total) => {
+        const cur = await readRenderJob(jobId);
+        if (cur) await writeRenderJob({ ...cur, progress: 8, stage: `AI director: logging clip ${done}/${total}...` });
+      });
+
       const blueprint = planReelFromRecipe({
         recipe,
+        tags: tags ?? undefined,
         assets: scored,
         brandName: input.brandName,
         userHook: input.script.hook,

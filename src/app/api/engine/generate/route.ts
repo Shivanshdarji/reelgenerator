@@ -26,8 +26,8 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const folderPath: string = body.folderPath?.trim();
     const brandName: string = (body.brandName || "MyBrand").trim().slice(0, 60);
-    const hook: string = (body.hook || "").trim().slice(0, 120);
-    const cta: string = (body.cta || `Follow ${brandName}`).trim().slice(0, 120);
+    const hook: string = (body.hook ?? "").trim().slice(0, 120);
+    const cta: string = (body.cta ?? "").trim().slice(0, 120);
     const recipeId: string | null = body.recipeId?.trim() || null;
     const musicPath: string | null = body.musicPath?.trim() || null;
 
@@ -57,8 +57,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "No media files found in folder" }, { status: 400 });
     }
 
-    // Auto-detect audio if not provided
+    // Resolve music: explicit path > auto-detect in folder
     let resolvedMusic = musicPath;
+    if (resolvedMusic) {
+      try {
+        const ms = await fs.stat(resolvedMusic);
+        if (!ms.isFile()) resolvedMusic = null;
+      } catch {
+        return NextResponse.json({ error: `Music file not found: ${resolvedMusic}` }, { status: 400 });
+      }
+    }
     if (!resolvedMusic) {
       const audioFile = entries.find(f => isAudio(f));
       if (audioFile) {
@@ -70,14 +78,14 @@ export async function POST(req: NextRequest) {
     const workDir = await fs.mkdtemp(path.join(os.tmpdir(), "reel-engine-"));
 
     const script: CreatorReelScript = {
-      hook: hook || `${brandName} highlights`,
+      hook,
       scenes: clipPaths.map((_, i) => ({
         order: i + 1,
         durationSec: 2,
         visualCue: `Clip ${i + 1}`,
         onScreenText: "",
       })),
-      onScreenText: [hook].filter(Boolean),
+      onScreenText: hook ? [hook] : [],
       cta,
     };
 
