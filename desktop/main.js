@@ -259,9 +259,25 @@ ipcMain.handle("reel:render-local", async (_event, payload) => {
 
   try {
     sendUpdateStatus("Scanning local 4K/20GB media metadata...");
-    const assets = await Promise.all(
-      (payload.localVideoPaths || []).map((fp) => probeLocalMedia(fp))
-    );
+    let targetPaths = Array.isArray(payload.localVideoPaths) ? payload.localVideoPaths : [];
+    let resolvedAudioPath = payload.localAudioPath || null;
+
+    if (targetPaths.length === 0 && payload.folderPath) {
+      targetPaths = await scanFolderForMedia(payload.folderPath, [], 30);
+      if (!resolvedAudioPath) {
+        const entries = await fs.readdir(payload.folderPath).catch(() => []);
+        const audioMatch = entries.find((f) =>
+          [".mp3", ".wav", ".m4a", ".aac"].includes(path.extname(f).toLowerCase())
+        );
+        if (audioMatch) resolvedAudioPath = path.join(payload.folderPath, audioMatch);
+      }
+    }
+
+    if (targetPaths.length === 0) {
+      return { ok: false, error: "No video or photo files found in the selected folder." };
+    }
+
+    const assets = await Promise.all(targetPaths.map((fp) => probeLocalMedia(fp)));
 
     sendUpdateStatus("Authorizing with Cloud Control Plane...");
     const authRes = await fetch(`${CLOUD_API_URL}/api/control/authorize`, {
@@ -305,7 +321,7 @@ ipcMain.handle("reel:render-local", async (_event, payload) => {
     sendUpdateStatus("Rendering 1080x1920 MP4 locally via FFmpeg demux-seek...");
     await renderBlueprintLocally({
       blueprint: authData.blueprint,
-      localAudioPath: payload.localAudioPath || null,
+      localAudioPath: resolvedAudioPath,
       outputPath: outPath,
     });
 

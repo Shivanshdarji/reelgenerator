@@ -43,6 +43,7 @@ interface DesktopBridge {
   renderLocalReel: (payload: {
     licenseKey: string;
     localVideoPaths: string[];
+    folderPath?: string;
     localAudioPath?: string | null;
     builtinTrackId?: string;
     brandName: string;
@@ -460,12 +461,12 @@ export function CreatorStudio() {
 
   async function startRender(customSeed?: number) {
     if (desktopBridge) {
-      if (localPaths.length === 0) {
-        setError("Select at least 1 local video or photo file to render.");
+      if (!folderPath.trim() && localPaths.length === 0) {
+        setError("Select or enter a Footage folder path to render locally.");
         return;
       }
       if (!licenseKey.trim()) {
-        setError("Enter your creator License Key to authorize local rendering.");
+        setError("Sign in with your License Key or Email & Password to render locally.");
         return;
       }
       setSubmitting(true);
@@ -476,8 +477,9 @@ export function CreatorStudio() {
         const res = await desktopBridge.renderLocalReel({
           licenseKey: licenseKey.trim(),
           localVideoPaths: localPaths,
-          localAudioPath,
-          builtinTrackId: localAudioPath ? undefined : builtinTrackId,
+          folderPath: folderPath.trim() || undefined,
+          localAudioPath: musicPath.trim() || localAudioPath,
+          builtinTrackId: musicPath.trim() || localAudioPath ? undefined : builtinTrackId,
           brandName,
           hook,
           captions,
