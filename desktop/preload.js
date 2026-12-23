@@ -1,9 +1,8 @@
 const { contextBridge, ipcRenderer } = require("electron");
-const pkg = require("./package.json");
 
 contextBridge.exposeInMainWorld("reelDesktop", {
   isDesktop: true,
-  appVersion: pkg.version,
+  appVersion: "1.0.0",
   pickMediaFiles: () => ipcRenderer.invoke("reel:pick-media-files"),
   pickMediaFolder: () => ipcRenderer.invoke("reel:pick-media-folder"),
   pickFolderPath: () => ipcRenderer.invoke("reel:pick-folder-path"),

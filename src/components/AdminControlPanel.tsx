@@ -69,6 +69,7 @@ interface AppVersionPolicy {
 
 export function AdminControlPanel() {
   const [adminSecret, setAdminSecret] = useState("");
+  const [unlocked, setUnlocked] = useState(false);
   const [users, setUsers] = useState<ControlledUserAccount[]>([]);
   const [events, setEvents] = useState<ControlActivityEvent[]>([]);
   const [versionPolicy, setVersionPolicy] = useState<AppVersionPolicy>({
@@ -144,8 +145,10 @@ export function AdminControlPanel() {
       });
       const data = await res.json();
       if (!res.ok) {
+        setUnlocked(false);
         throw new Error(data.error || `Request failed (${res.status})`);
       }
+      setUnlocked(true);
       setUsers(data.users ?? []);
       setEvents(data.activities ?? []);
       if (data.versionPolicy) {
@@ -365,6 +368,65 @@ export function AdminControlPanel() {
   const totalRenders = users.reduce((acc, u) => acc + u.usedThisMonth, 0);
   const activeCount = users.filter((u) => u.status === "ACTIVE").length;
   const pausedOrRevoked = users.length - activeCount;
+
+  if (!unlocked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-zinc-950 px-4 text-zinc-100">
+        <div className="w-full max-w-md space-y-5 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-7 shadow-2xl">
+          <div className="flex items-center justify-between">
+            <div>
+              <h1 className="text-base font-semibold text-white">Admin Control Plane</h1>
+              <p className="text-xs text-zinc-400">
+                Enter your Admin Secret to unlock licenses, templates &amp; fleet controls.
+              </p>
+            </div>
+            <KeyRound className="h-5 w-5 text-emerald-400 shrink-0" />
+          </div>
+
+          {error && (
+            <div className="flex items-center gap-2 rounded-lg border border-red-900/70 bg-red-950/40 px-3 py-2 text-xs text-red-200">
+              <ShieldAlert className="h-4 w-4 shrink-0 text-red-400" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              fetchControlState();
+            }}
+            className="space-y-4"
+          >
+            <input
+              type="password"
+              required
+              value={adminSecret}
+              onChange={(e) => setAdminSecret(e.target.value)}
+              placeholder="Enter ADMIN_CONTROL_SECRET"
+              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-emerald-500/60 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full rounded-lg bg-white px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-50"
+            >
+              {loading ? "Verifying..." : "Unlock Admin Control"}
+            </button>
+          </form>
+
+          <div className="border-t border-zinc-800 pt-3 text-center">
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back to Studio
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
