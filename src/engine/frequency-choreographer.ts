@@ -137,9 +137,9 @@ export function correlateAudioVisualChoreography(params: {
     let trigger: AudioTrigger = "vocal_hold";
     if (bassLevel < 0.14 && vocalLevel < 0.14 && highLevel < 0.14) {
       trigger = "silence_dip";
-    } else if (bassLevel >= vocalLevel && bassLevel >= highLevel * 0.9) {
+    } else if (bassLevel > 0.58 && bassLevel > vocalLevel * 1.18 && bassLevel >= highLevel) {
       trigger = "bass_drop";
-    } else if (highLevel > vocalLevel * 1.05 && dur < 0.9) {
+    } else if (highLevel > 0.55 && highLevel > vocalLevel * 1.15 && dur < 0.9) {
       trigger = "high_riser";
     }
 
@@ -148,15 +148,15 @@ export function correlateAudioVisualChoreography(params: {
     let suggestedEffect: CutChoreography["suggestedEffect"] = "punch_zoom";
 
     if (trigger === "bass_drop") {
-      suggestedFx = dur < 0.8 ? "flash" : "whip";
+      suggestedFx = dur < 0.75 ? "flash" : "whip";
       suggestedTransition = paceShift === "slow_to_fast" ? "zoomin" : "fadefast";
       suggestedEffect = dur < 0.7 ? "flash_cut" : "whip_shake";
     } else if (trigger === "high_riser") {
-      suggestedFx = "whip";
+      suggestedFx = dur < 0.65 ? "whip" : "zoom";
       suggestedTransition = "smoothleft";
       suggestedEffect = dur < 0.55 ? "glitch_rgb" : "beat_pump";
     } else if (trigger === "vocal_hold") {
-      suggestedFx = paceShift === "fast_to_slow" ? "zoom" : "none";
+      suggestedFx = paceShift === "fast_to_slow" || i === 0 ? "zoom" : "none";
       suggestedTransition = "dissolve";
       suggestedEffect = dur > 1.4 ? "drift_pan" : "punch_zoom";
     } else {
