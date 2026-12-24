@@ -26,6 +26,8 @@ export interface PlannedSlotAssignment {
   fx?: TimelineEntry["fx"];
   /** Gentle per-shot correction so neighbouring shots share exposure and white balance */
   match?: { gamma: number; du: number; dv: number };
+  /** Handheld jitter worth smoothing out */
+  stabilize?: boolean;
 }
 
 export interface PlannedReelBlueprint {
@@ -184,18 +186,27 @@ function ruleScore(rule: RecipeSlot["selection_rule"], a: ScoredMediaAsset): num
   }
 }
 
+const ORDINARY = { quality: 0.7, moment: 0.4 };
+
 /** Semantic fit from the AI tagger: right shot size and subject for this beat of the edit. */
 function tagScore(seg: PlanSegment, tag: ClipTag | undefined): number {
+  const closer = seg.slot.selection_rule === "payoff_climax";
+  const moment = (tag?.moment ?? ORDINARY.moment) * (closer ? 120 : 35);
   // Taggers may only see part of a folder: an untagged clip counts as an ordinary one, not a bad one
-  if (!tag) return 28;
-  let s = tag.quality * 40 - (tag.usable ? 0 : 150);
+  if (!tag) return ORDINARY.quality * 40 + moment;
+  let s = tag.quality * 40 + moment - (tag.usable ? 0 : 150);
+  // Steady and sharp is not enough: a back filling the frame has to lose to any ordinary shot
+  s -= Math.max(0, 0.5 - tag.quality) * 200;
   const cue = seg.cue;
   if (cue && cue.shot !== "any") s += tag.shot === cue.shot ? 30 : -10;
   if (cue && cue.subject !== "any" && tag.subject === cue.subject) s += 35;
   const rule = seg.slot.selection_rule;
-  if (rule === "payoff_climax" && ["group", "crowd", "stage"].includes(tag.subject)) s += 30;
-  if (rule === "bright_establishing" && tag.shot === "wide") s += 20;
-  if (rule === "subject_closeup" && tag.shot === "close") s += 20;
+  if (closer && ["group", "crowd", "stage"].includes(tag.subject)) s += 30;
+  // The right shot size only helps when the shot itself is worth showing
+  if (tag.quality >= 0.5) {
+    if (rule === "bright_establishing" && tag.shot === "wide") s += 20;
+    if (rule === "subject_closeup" && tag.shot === "close") s += 20;
+  }
   return s;
 }
 
@@ -219,13 +230,23 @@ interface StoryPick {
 /** A break in shooting this long means the event moved on to something else. */
 const CHAPTER_GAP_MS = 5 * 60_000;
 
+/** What a closing shot gains for coming from the end of the event */
+const CLOSING_BONUS = 25;
+/** Tagged human interest from which a shot may close the reel out of filming order */
+const STANDOUT_MOMENT = 0.75;
+
+// ponytail: tuned on phone footage, where in-camera stabilizing already lands under 0.03; lower it for action cameras
+const SHAKE_TO_STEADY = 0.03;
+
 /** Source footage a clean cut needs: real-time speed plus a few spare frames. */
 const cleanNeed = (seg: PlanSegment) => seg.endSec - seg.startSec + 0.1;
 
 /**
  * Clean B-roll cut: the strongest shot opens, then every other shot plays in the order it was filmed.
  * Each clip appears once. Among all such orders, picks the one with the best footage and the least
- * look-alike neighbours. Returns null when there is not enough footage for the given segments.
+ * look-alike neighbours. When the AI tagger found a standout human moment (smiles, a handover), the
+ * reel may end on it out of order, the way an editor saves the best for last.
+ * Returns null when there is not enough footage for the given segments.
  */
 function pickStory(
   segments: PlanSegment[],
@@ -248,68 +269,106 @@ function pickStory(
     const [x, y] = a.capturedAtMs <= b.capturedAtMs ? [a, b] : [b, a];
     return y.capturedAtMs! - (x.capturedAtMs! + x.durationSec * 1000) < 45_000 ? 70 : 0;
   };
-  const pairCost = (a: ScoredMediaAsset, b: ScoredMediaAsset) => {
-    const alike = signatureSimilarity(a.signature, b.signature);
+  const worthShowing = (a: ScoredMediaAsset) => (tags?.get(a.index)?.quality ?? 1) >= 0.5;
+  // Compare what is actually shown: the look of the stretch each shot is cut from
+  const lookOf = ({ asset, window }: StoryPick) => {
+    const mid = window ? window.startSec + 1 : 0;
+    const near = asset.looks?.reduce((x, y) => (Math.abs(y.t - mid) < Math.abs(x.t - mid) ? y : x), asset.looks[0]);
+    return near?.signature ?? asset.signature;
+  };
+  const pairCost = (from: StoryPick, to: StoryPick) => {
+    const [a, b] = [from.asset, to.asset];
+    const alike = signatureSimilarity(lookOf(from), lookOf(to));
     const gapMs = (b.capturedAtMs ?? 0) - ((a.capturedAtMs ?? 0) + a.durationSec * 1000);
     // Order is chronological, so a jump this long lands in a new part of the day: cover the whole event,
     // unless it is the same framing again (one talk filmed three times is one beat of the story)
-    const newChapter = gapMs > CHAPTER_GAP_MS && alike < 0.6;
-    return Math.max(0, alike - 0.45) * 250 + sameMoment(a, b) - (newChapter ? 40 : 0);
+    // or a weak shot that would only be there to tick off that part of the day
+    const newChapter = gapMs > CHAPTER_GAP_MS && worthShowing(a) && worthShowing(b);
+    // Fades out as the framings get alike, so a hair's difference in one clip never reshuffles the reel
+    const freshness = Math.min(1, Math.max(0, (0.75 - alike) / 0.25));
+    return Math.max(0, alike - 0.45) * 250 + sameMoment(a, b) - (newChapter ? 40 * freshness : 0);
   };
 
-  let hook: (StoryPick & { score: number }) | null = null;
-  for (const a of ordered) {
-    const v = value(segments[0], a);
-    if (!v) continue;
-    const score = v.score + (v.window?.activity ?? 0) * 25;
-    if (!hook || score > hook.score) hook = { asset: a, window: v.window, score };
-  }
-  if (!hook) return null;
-  const opener = hook;
+  type Scored = StoryPick & { score: number };
+  const rank = (seg: PlanSegment, bonus: (a: ScoredMediaAsset, w: MomentWindow | null) => number): Scored[] =>
+    ordered
+      .flatMap((asset) => {
+        const v = value(seg, asset);
+        return v ? [{ asset, window: v.window, score: v.score + bonus(asset, v.window) }] : [];
+      })
+      .sort((a, b) => b.score - a.score);
+  const momentOf = (a: ScoredMediaAsset) => tags?.get(a.index)?.moment ?? ORDINARY.moment;
 
-  const body = segments.slice(1);
-  const pool = ordered.filter((a) => a.index !== opener.asset.index);
-  if (body.length === 0) return [opener];
-  if (pool.length < body.length) return null;
+  const openers = rank(segments[0], (a, w) => (w?.activity ?? 0) * 25 + momentOf(a) * 45).slice(0, tags ? 4 : 1);
+  if (openers.length === 0) return null;
+  if (segments.length === 1) return [openers[0]];
+  const finales =
+    segments.length < 3
+      ? []
+      : rank(segments[segments.length - 1], () => CLOSING_BONUS)
+          .filter((c) => momentOf(c.asset) >= STANDOUT_MOMENT)
+          .slice(0, 3);
 
-  // best[i][j]: best total for body cuts 0..i with clip j on cut i
-  const vals = body.map((seg, i) =>
-    pool.map((a, j) => {
-      const v = value(seg, a);
-      if (!v) return null;
-      // End late in the day, so the reel closes where the event did
-      const closing = i === body.length - 1 ? (j / Math.max(1, pool.length - 1)) * 25 : 0;
-      return { ...v, score: v.score + closing - sameMoment(opener.asset, a) };
-    })
-  );
-  const best = body.map(() => new Array<number>(pool.length).fill(-Infinity));
-  const from = body.map(() => new Array<number>(pool.length).fill(-1));
-  for (let i = 0; i < body.length; i++) {
-    for (let j = i; j < pool.length; j++) {
-      const v = vals[i][j];
-      if (!v) continue;
-      if (i === 0) {
-        best[0][j] = v.score - pairCost(opener.asset, pool[j]);
-        continue;
-      }
-      for (let k = i - 1; k < j; k++) {
-        const total = best[i - 1][k] + v.score - pairCost(pool[k], pool[j]);
-        if (total > best[i][j]) {
-          best[i][j] = total;
-          from[i][j] = k;
+  /** Best chronological run of clips for the cuts between the opener and the finale (or the end) */
+  const fill = (opener: Scored, finale: Scored | null): { picks: StoryPick[]; total: number } | null => {
+    const body = segments.slice(1, finale ? -1 : undefined);
+    const anchors = finale ? [opener.asset, finale.asset] : [opener.asset];
+    const pool = ordered.filter((a) => !anchors.includes(a));
+    if (pool.length < body.length) return null;
+    // best[i][j]: best total for body cuts 0..i with clip j on cut i
+    const vals = body.map((seg, i) =>
+      pool.map((a, j) => {
+        const v = value(seg, a);
+        if (!v) return null;
+        const last = i === body.length - 1;
+        // End late in the day, so the reel closes where the event did
+        const closing = last && !finale ? (j / Math.max(1, pool.length - 1)) * CLOSING_BONUS : 0;
+        const intoFinale = last && finale ? pairCost({ asset: a, window: v.window }, finale) : 0;
+        return { asset: a, window: v.window, score: v.score + closing - intoFinale - anchors.reduce((acc, x) => acc + sameMoment(x, a), 0) };
+      })
+    );
+    const best = body.map(() => new Array<number>(pool.length).fill(-Infinity));
+    const from = body.map(() => new Array<number>(pool.length).fill(-1));
+    for (let i = 0; i < body.length; i++) {
+      for (let j = i; j < pool.length; j++) {
+        const v = vals[i][j];
+        if (!v) continue;
+        if (i === 0) {
+          best[0][j] = v.score - pairCost(opener, v);
+          continue;
+        }
+        for (let k = i - 1; k < j; k++) {
+          const prev = vals[i - 1][k];
+          if (!prev || best[i - 1][k] === -Infinity) continue;
+          const total = best[i - 1][k] + v.score - pairCost(prev, v);
+          if (total > best[i][j]) {
+            best[i][j] = total;
+            from[i][j] = k;
+          }
         }
       }
     }
+    const last = best[body.length - 1];
+    let j = last.indexOf(Math.max(...last));
+    if (last[j] === -Infinity) return null;
+    const total = opener.score + last[j] + (finale ? finale.score - sameMoment(opener.asset, finale.asset) : 0);
+    const picks: StoryPick[] = finale ? [finale] : [];
+    for (let i = body.length - 1; i >= 0; i--) {
+      picks.unshift(vals[i][j]!);
+      j = from[i][j];
+    }
+    return { picks: [opener, ...picks], total };
+  };
+
+  let story: { picks: StoryPick[]; total: number } | null = null;
+  for (const opener of openers) {
+    for (const finale of [null, ...finales]) {
+      if (finale?.asset === opener.asset) continue;
+      const cand = fill(opener, finale);
+      if (cand && (!story || cand.total > story.total)) story = cand;
+    }
   }
-  const last = best[body.length - 1];
-  let j = last.indexOf(Math.max(...last));
-  if (last[j] === -Infinity) return null;
-  const picks: StoryPick[] = [];
-  for (let i = body.length - 1; i >= 0; i--) {
-    picks.unshift({ asset: pool[j], window: vals[i][j]!.window });
-    j = from[i][j];
-  }
-  return [opener, ...picks];
+  return story?.picks ?? null;
 }
 
 /** Nudge each shot part of the way to the reel's typical exposure and tint; never a full correction. */
@@ -668,6 +727,7 @@ export function planReelFromRecipe(params: {
       look: seg.cue?.look,
       fx: seg.cue?.fx,
       match: matches[i],
+      stabilize: (story?.[i].window?.shake ?? 0) > SHAKE_TO_STEADY,
     });
   }
   const accumSec = slots[slots.length - 1].endSec;

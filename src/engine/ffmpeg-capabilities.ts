@@ -22,6 +22,21 @@ const REQUIRED_FILTERS = [
 
 const REQUIRED_ENCODERS = ["libx264", "aac"] as const;
 
+const filterPresence = new Map<string, boolean>();
+
+/** For optional filters: lets a feature switch itself off instead of failing the render. */
+export function hasFfmpegFilter(name: string): boolean {
+  const bin = process.env.FFMPEG_PATH || "ffmpeg";
+  const key = `${bin}|${name}`;
+  let present = filterPresence.get(key);
+  if (present === undefined) {
+    const res = spawnSync(bin, ["-hide_banner", "-filters"], { encoding: "utf8" });
+    present = new RegExp(`\\s${name}\\s`).test(res.stdout || "");
+    filterPresence.set(key, present);
+  }
+  return present;
+}
+
 let cachedReport: FfmpegCapabilityReport | null = null;
 
 export function inspectFfmpegCapabilities(

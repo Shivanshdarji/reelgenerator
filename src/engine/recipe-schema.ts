@@ -287,6 +287,8 @@ export const RecipeSchema = z
       fade_in_sec: z.number().min(0).max(2).default(0.15),
       fade_out_sec: z.number().min(0.2).max(3).default(1.2),
       duck_under_voiceover_db: z.number().min(-24).max(-3).default(-10),
+      /** Clean edits only: level of the footage's own sound relative to the music (default -12). null = music only. */
+      natural_sound_db: z.number().min(-30).max(0).nullable().optional(),
       export_sound_marker_when_muted: z.boolean().default(true),
     }),
     text_templates: z.object({

@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import OpenAI from "openai";
-import type { ClipTag } from "@/engine/ai-director";
+import { tagThumbnails } from "@/engine/ai-director";
 import { authorizeAndConsumeRender } from "@/engine/control-store";
 import { listUserBlueprints } from "@/engine/blueprint-store";
 import type { ScoredMediaAsset } from "@/engine/media-scorer";
@@ -13,6 +12,8 @@ import { chooseRecipeForMedia, planReelFromRecipe } from "@/engine/smart-planner
 import type { ColorLook } from "@/engine/motion-planner";
 
 export const runtime = "nodejs";
+
+const MAX_THUMBNAILS = 40;
 
 /**
  * Cloud Brain endpoint for Desktop Clients:
@@ -143,52 +144,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    let clipTags: Map<number, ClipTag> | undefined;
-    const apiKey = process.env.OPENAI_API_KEY;
-    const thumbs = Array.isArray(body.thumbnails) ? body.thumbnails.slice(0, 15) : [];
-    if (apiKey && thumbs.length > 0) {
-      try {
-        const client = new OpenAI({ apiKey });
-        const resp = await client.chat.completions.create({
-          model: "gpt-4o-mini",
-          max_tokens: 500,
-          response_format: { type: "json_object" },
-          messages: [
-            {
-              role: "user",
-              content: [
-                {
-                  type: "text",
-                  text: `Tag these ${thumbs.length} video clip thumbnails for an editor. Return JSON: {"clips":[{"shot":"wide"|"medium"|"close"|"any","subject":"crowd"|"speaker"|"stage"|"people"|"group"|"activity"|"product"|"venue"|"detail"|"any","quality":0.0-1.0,"usable":true}]}`,
-                },
-                ...thumbs.map((t) => ({
-                  type: "image_url" as const,
-                  image_url: { url: `data:image/jpeg;base64,${t.b64}`, detail: "low" as const },
-                })),
-              ],
-            },
-          ],
-        });
-        const parsed = JSON.parse(resp.choices[0]?.message?.content || "{}") as {
-          clips?: Array<{ shot?: string; subject?: string; quality?: number; usable?: boolean }>;
-        };
-        if (Array.isArray(parsed.clips)) {
-          clipTags = new Map<number, ClipTag>();
-          thumbs.forEach((t, i) => {
-            const c = parsed.clips?.[i];
-            clipTags!.set(t.index, {
-              shot: (c?.shot as ClipTag["shot"]) || "any",
-              subject: (c?.subject as ClipTag["subject"]) || "any",
-              quality: typeof c?.quality === "number" ? c.quality : 0.75,
-              usable: c?.usable ?? true,
-              note: "",
-            });
-          });
-        }
-      } catch {
-        clipTags = undefined;
-      }
-    }
+    const thumbs = (Array.isArray(body.thumbnails) ? body.thumbnails : [])
+      .filter((t) => Number.isInteger(t?.index) && typeof t?.b64 === "string")
+      .slice(0, MAX_THUMBNAILS);
+    const clipTags = (await tagThumbnails(thumbs)) ?? undefined;
 
     const blueprint = planReelFromRecipe({
       recipe,

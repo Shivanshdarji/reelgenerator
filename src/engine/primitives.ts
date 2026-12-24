@@ -318,6 +318,8 @@ export function buildGradeFilterFragment(grade: Recipe["grade"]): string {
 export function buildAudioMixGraph(params: {
   musicInputIndex: number;
   voiceInputIndex?: number | null;
+  /** Real sound from the footage, already levelled to sit under the music */
+  ambienceInputIndex?: number | null;
   totalDurationSec: number;
   musicRules: Recipe["music_rules"];
 }): string {
@@ -329,6 +331,10 @@ export function buildAudioMixGraph(params: {
 
   if (params.voiceInputIndex !== undefined && params.voiceInputIndex !== null) {
     return `${baseMusic}[music_norm];[${params.voiceInputIndex}:a]loudnorm=I=-14:TP=-1.5:LRA=9[voice_norm];[music_norm][voice_norm]sidechaincompress=threshold=0.03:ratio=6:attack=25:release=250[ducked];[ducked][voice_norm]amix=inputs=2:duration=longest:normalize=0[aout]`;
+  }
+
+  if (params.ambienceInputIndex !== undefined && params.ambienceInputIndex !== null) {
+    return `${baseMusic},aresample=48000[music_norm];[music_norm][${params.ambienceInputIndex}:a]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.84:level=false[aout]`;
   }
 
   return `${baseMusic}[aout]`;

@@ -1,8 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { buildAnimatedCaptionAss, pickCaptionAnimation } from "./animated-captions";
+import { AMBIENCE_INPUT_ARGS, buildAmbienceBed } from "./ambience";
 import { buildRecipeAssSubtitles } from "./ass-captions";
 import { getEncodeSettings, getIntermediateEncodeSettings } from "./encode-config";
+import { hasFfmpegFilter } from "./ffmpeg-capabilities";
 import { colorLookToLutPreset, writeCubeLut } from "./lut-generator";
 import { buildScaleCropFilter, normalizeMediaInput, runFfmpegCommand } from "./normalizer";
 import {
@@ -133,6 +135,22 @@ export async function compileAndRenderRecipe(params: {
 
   // Step 2: render each cut from exactly the source window it uses (seeked, so reused clips never run past the end)
   const segNames = blueprint.slots.map((_, i) => `seg-${i}.mp4`);
+  // Two-pass stabilizer: smooths hand jitter, moving the frame at most 3% so the crop stays small
+  const stabilizeFilter = async (inputArgs: string[], frameFilter: string, trf: string): Promise<string> => {
+    if (!hasFfmpegFilter("vidstabdetect") || !hasFfmpegFilter("vidstabtransform")) return "";
+    try {
+      await runFfmpegCommand(
+        ["-y", "-v", "error", "-threads", "2", ...inputArgs, "-an",
+          "-vf", `${frameFilter},vidstabdetect=shakiness=6:accuracy=12:result=${trf}`, "-f", "null", "-"],
+        workDir
+      );
+      const maxShift = Math.round(cfg.width * 0.03);
+      return `vidstabtransform=input=${trf}:smoothing=12:maxshift=${maxShift}:maxangle=0.015:optzoom=1:interpol=bicubic,`;
+    } catch (err) {
+      console.warn("[RecipeCompiler] stabilizing skipped:", err instanceof Error ? err.message : err);
+      return "";
+    }
+  };
   const renderCut = async (i: number) => {
     const slot = blueprint.slots[i];
     const normFile = normFiles[i];
@@ -141,10 +159,12 @@ export async function compileAndRenderRecipe(params: {
     const srcDur = outDur * speedFactor(slot, i);
     const frames = Math.max(1, Math.round(outDur * cfg.fps));
     // Video cuts decode straight from the source: seek to the cut's in-point and normalize in the same pass
-    const src = slot.isImage ? "[0:v]" : `[0:v]${buildScaleCropFilter(normInput(slot))},fps=${cfg.fps},`;
     const inputArgs = slot.isImage
       ? ["-i", normFile]
       : ["-ss", slot.inSec.toFixed(3), "-t", (srcDur + 0.3).toFixed(3), "-i", slot.filePath];
+    const frameFilter = `${buildScaleCropFilter(normInput(slot))},fps=${cfg.fps}`;
+    const steady = slot.stabilize && !slot.isImage ? await stabilizeFilter(inputArgs, frameFilter, `steady-${i}.trf`) : "";
+    const src = slot.isImage ? "[0:v]" : `[0:v]${frameFilter},${steady}`;
 
     const ctx = {
       width: cfg.width,
@@ -582,7 +602,19 @@ export async function compileAndRenderRecipe(params: {
     sfxPaths.push(sfxName);
   }
 
-  const hasAudio = Boolean(params.audioPath);
+  // Clean edits keep the footage's own sound under the music, or on its own when there is no music
+  const naturalDb = !isClean ? null : recipe.music_rules.natural_sound_db === undefined ? -12 : recipe.music_rules.natural_sound_db;
+  const ambienceFile =
+    naturalDb === null
+      ? null
+      : await buildAmbienceBed({
+          workDir,
+          cuts: blueprint.slots,
+          totalSec: finalVideoDuration,
+          targetDb: recipe.music_rules.loudnorm_lufs + naturalDb,
+          fadeOutSec: recipe.music_rules.fade_out_sec,
+        });
+  const hasAudio = Boolean(params.audioPath || ambienceFile);
   const audioInputIdx = nextInputIdx++;
   if (params.audioPath) {
     const relAudio = path.basename(params.audioPath);
@@ -614,13 +646,18 @@ export async function compileAndRenderRecipe(params: {
       workDir
     );
     ffmpegArgs.push("-i", normAudioFile);
+    if (ambienceFile) ffmpegArgs.push(...AMBIENCE_INPUT_ARGS, "-i", ambienceFile);
     filterLines.push(
       buildAudioMixGraph({
         musicInputIndex: audioInputIdx,
+        ambienceInputIndex: ambienceFile ? nextInputIdx++ : null,
         totalDurationSec: finalVideoDuration,
         musicRules: recipe.music_rules,
       })
     );
+  } else if (ambienceFile) {
+    ffmpegArgs.push(...AMBIENCE_INPUT_ARGS, "-i", ambienceFile);
+    filterLines.push(`[${audioInputIdx}:a]loudnorm=I=-16:TP=-1.5:LRA=11[aout]`);
   }
 
   // Mix SFX into audio (each SFX is a short WAV placed at its event time)

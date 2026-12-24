@@ -2,7 +2,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { analyzeAudioSpikes } from "./audio-analyzer";
-import { scoreMediaAssets, type ScoredMediaAsset } from "./media-scorer";
+import { candidateTimes, scoreMediaAssets, type ScoredMediaAsset } from "./media-scorer";
+import { bestWindow } from "./moment-analyzer";
 import { runFfmpegCommand } from "./normalizer";
 import { compileAndRenderRecipe } from "./recipe-compiler";
 import type { Recipe } from "./recipe-schema";
@@ -21,11 +22,13 @@ export async function extractLocalThumbnails(
   assets: ScoredMediaAsset[]
 ): Promise<Array<{ index: number; b64: string }>> {
   const workDir = await fs.mkdtemp(path.join(os.tmpdir(), "appdice-thumbs-"));
-  const thumbs: Array<{ index: number; b64: string }> = [];
   try {
-    const limit = Math.min(15, assets.length);
-    for (let i = 0; i < limit; i++) {
-      const a = assets[i];
+    // Strongest footage first, so a server that reads only part of the list still sees the likely picks
+    const steadiness = (a: ScoredMediaAsset) => bestWindow(a.moments, Math.min(1.5, a.durationSec * 0.6), a.durationSec)?.score ?? 0.5;
+    const ranked = [...assets].sort((x, y) => steadiness(y) - steadiness(x)).slice(0, 40);
+    const thumbs = new Array<{ index: number; b64: string } | undefined>(ranked.length);
+    const grab = async (i: number) => {
+      const a = ranked[i];
       const outJpg = path.join(workDir, `t-${i}.jpg`);
       try {
         if (a.isImage) {
@@ -34,19 +37,25 @@ export async function extractLocalThumbnails(
             workDir
           );
         } else {
-          const mid = Math.max(0.1, Math.min(a.durationSec - 0.1, a.durationSec * 0.4));
+          const [mid] = candidateTimes(a, 1);
           await runFfmpegCommand(
             ["-y", "-v", "error", "-ss", mid.toFixed(2), "-i", a.filePath, "-frames:v", "1", "-vf", "scale=180:-1", outJpg],
             workDir
           );
         }
         const b64 = (await fs.readFile(outJpg)).toString("base64");
-        thumbs.push({ index: a.index, b64 });
+        thumbs[i] = { index: a.index, b64 };
       } catch {
         // skip unreadable thumbnail
       }
-    }
-    return thumbs;
+    };
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: 3 }, async () => {
+        while (next < ranked.length) await grab(next++);
+      })
+    );
+    return thumbs.filter((t) => t !== undefined);
   } finally {
     await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
   }

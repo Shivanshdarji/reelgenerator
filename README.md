@@ -132,7 +132,7 @@ Copy `.env.example` to `.env` inside `reel_renerator/`:
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
-| `OPENAI_API_KEY` | Optional | Enables OpenAI Whisper word-level caption timing |
+| `OPENAI_API_KEY` | Optional | Enables AI shot picking for B-roll and OpenAI Whisper word-level caption timing |
 | `FFMPEG_PATH` | Optional | Path to `ffmpeg` binary (default: `ffmpeg`) |
 | `FFPROBE_PATH` | Optional | Path to `ffprobe` binary (default: `ffprobe`) |
 | `CREATOR_API_KEYS` | Optional | Comma-separated API keys for external `POST /api/render` callers |

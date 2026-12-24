@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import path from "node:path";
-import { analyzeMoments, type Moment } from "./moment-analyzer";
+import { analyzeMoments, bestWindow, type ClipMoments, type Moment } from "./moment-analyzer";
 
 export type MediaOrientation = "vertical" | "horizontal" | "square";
 
@@ -38,6 +38,8 @@ export interface ScoredMediaAsset {
   moments?: Moment[];
   /** Coarse picture of the best moment, to avoid putting look-alike shots next to each other */
   signature?: number[];
+  /** Per-stretch pictures, for comparing the footage a cut really shows */
+  looks?: ClipMoments["looks"];
 }
 
 function captureTimeMs(filePath: string): number | undefined {
@@ -405,4 +407,22 @@ export async function scoreMediaAssets(
   );
 
   return results;
+}
+
+const SAMPLE_RATIOS = [0.12, 0.37, 0.62, 0.87];
+
+/** Times worth showing the tagger: the middle of each of the clip's best separate stretches, in time order. */
+export function candidateTimes(a: ScoredMediaAsset, count = 4): number[] {
+  if (a.isImage) return [0];
+  const len = Math.min(1.5, a.durationSec * 0.6);
+  // Keep the stretches apart, or a long take shows the tagger the same few seconds four times
+  const gap = a.durationSec / (count * 3);
+  const used: Array<[number, number]> = [];
+  while (used.length < count) {
+    const w = bestWindow(a.moments, len, a.durationSec, used);
+    if (!w) break;
+    used.push([w.startSec - gap, w.startSec + len + gap]);
+  }
+  const times = used.length > 0 ? used.map(([s, e]) => (s + e) / 2) : SAMPLE_RATIOS.slice(0, count).map((r) => r * a.durationSec);
+  return times.sort((x, y) => x - y).map((t) => Number(t.toFixed(2)));
 }

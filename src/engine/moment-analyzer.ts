@@ -14,6 +14,8 @@ export interface Moment {
   q: number;
   /** 0..1 subject movement left over after camera movement is removed */
   activity: number;
+  /** Camera jitter: how abruptly the framing changes speed, in frame-widths per second. A smooth pan is 0. */
+  shake: number;
   /** 0..1 mean luma, and mean chroma in 8-bit units (128 = neutral) */
   luma: number;
   u: number;
@@ -24,6 +26,8 @@ export interface ClipMoments {
   moments: Moment[];
   /** Coarse zero-mean, unit-norm luma picture of the best moment, for "do these two shots look alike" */
   signature: number[];
+  /** The same kind of picture for each stretch of the clip: a long take can hold several framings */
+  looks?: Array<{ t: number; signature: number[] }>;
 }
 
 const W = 180;
@@ -33,14 +37,19 @@ const SAMPLE_FPS = 8;
 const STEP = 1 / SAMPLE_FPS;
 /** Widest gap between two samples that still counts as continuous footage */
 export const MAX_SAMPLE_GAP = STEP * 1.6;
-/** Clips up to this long are read in full; longer ones are probed in short windows spread over the clip. */
-const FULL_READ_SEC = 14;
-// ponytail: 4 windows per long clip keeps a 30-clip folder under a minute; raise it if long takes hide better moments
-const PROBE_WINDOWS = 4;
+/** Clips up to this long are read in full; longer ones are skimmed first, then probed where they look best. */
+const FULL_READ_SEC = 30;
 const PROBE_SEC = 3.6;
+/** One probe per this many seconds of clip, within MIN_PROBES..MAX_PROBES */
+const SEC_PER_PROBE = 12;
+const MIN_PROBES = 4;
+// ponytail: 10 probes bounds analysis time and the metadata the desktop app uploads; raise it for hour-long takes
+const MAX_PROBES = 10;
+/** Skimming reads keyframes only, at about 30x real time. Longer recordings are skimmed in parts. */
+const SKIM_MAX_SEC = 900;
 // Temp folder, not the working directory: the installed desktop app may not write to the latter
 const CACHE_DIR = path.join(os.tmpdir(), "reel-moments");
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 3;
 
 interface FrameStats {
   t: number;
@@ -53,13 +62,13 @@ interface FrameStats {
   y: Uint8Array;
 }
 
-function readFrames(filePath: string, startSec: number, lenSec: number): Promise<Buffer> {
+function readFrames(filePath: string, startSec: number, lenSec: number, skim = false): Promise<Buffer> {
   return new Promise((resolve) => {
     const child = spawn(process.env.FFMPEG_PATH || "ffmpeg", [
-      "-v", "error", "-threads", "3", "-skip_loop_filter", "all",
+      "-v", "error", "-threads", "3", "-skip_loop_filter", "all", ...(skim ? ["-skip_frame", "nokey", "-discard:v", "nokey"] : []),
       "-ss", startSec.toFixed(3), "-t", lenSec.toFixed(3), "-i", filePath,
       "-an",
-      "-vf", `fps=${SAMPLE_FPS},scale=${W}:${H}:force_original_aspect_ratio=increase:flags=area,crop=${W}:${H},format=yuv420p`,
+      "-vf", `fps=${skim ? 1 : SAMPLE_FPS},scale=${W}:${H}:force_original_aspect_ratio=increase:flags=area,crop=${W}:${H},format=yuv420p`,
       "-f", "rawvideo", "-",
     ]);
     const chunks: Buffer[] = [];
@@ -156,7 +165,7 @@ function signatureOf(y: Uint8Array): number[] {
   }
   const m = out.reduce((s, x) => s + x, 0) / out.length;
   const norm = Math.sqrt(out.reduce((s, x) => s + (x - m) ** 2, 0)) || 1;
-  return out.map((x) => Number(((x - m) / norm).toFixed(4)));
+  return out.map((x) => Number(((x - m) / norm).toFixed(3)));
 }
 
 /** -1..1: 1 means two shots are framed and lit almost identically. */
@@ -186,14 +195,77 @@ export async function analyzeMoments(filePath: string, durationSec: number): Pro
   return result;
 }
 
+export interface SkimFrame {
+  t: number;
+  /** 0..1 how promising this second looks: framing held, sharp, well exposed */
+  promise: number;
+}
+
+/** One look per second across a long clip. Empty when the file has too few keyframes to tell. */
+async function skimClip(filePath: string, durationSec: number): Promise<SkimFrame[]> {
+  const parts: Array<[number, number]> =
+    durationSec <= SKIM_MAX_SEC
+      ? [[0, durationSec]]
+      : Array.from({ length: MAX_PROBES }, (_, k): [number, number] => {
+          const len = SKIM_MAX_SEC / MAX_PROBES;
+          return [((durationSec - len) * k) / (MAX_PROBES - 1), len];
+        });
+  const seen: Array<{ t: number; blur: number; luma: number; held: number }> = [];
+  let repeats = 0;
+  for (const [start, len] of parts) {
+    const raw = await readFrames(filePath, start, len, true);
+    let prev: { y: Uint8Array; sig: number[] } | null = null;
+    for (let i = 0; (i + 1) * FRAME_BYTES <= raw.length; i++) {
+      const f = frameStats(new Uint8Array(raw.subarray(i * FRAME_BYTES, (i + 1) * FRAME_BYTES)), start + i);
+      const sig = signatureOf(f.y);
+      if (prev && Buffer.compare(prev.y, f.y) === 0) repeats++;
+      seen.push({ t: f.t, blur: f.blur, luma: f.luma, held: prev ? Math.max(0, signatureSimilarity(prev.sig, sig)) : 0.5 });
+      prev = { y: f.y, sig };
+    }
+  }
+  if (seen.length < 8 || repeats > seen.length / 2) return [];
+  const sharpRef = seen.map((f) => f.blur).sort((a, b) => a - b)[Math.floor(seen.length * 0.8)] || 1;
+  return seen.map((f) => ({
+    t: f.t,
+    promise: f.held * 0.45 + sharpness(f.blur, sharpRef) * 0.3 + exposureOk(f.luma) * 0.25,
+  }));
+}
+
+/** Split the clip into equal sections and probe the most promising stretch of each, so no part goes unseen. */
+export function probeStarts(durationSec: number, skim: SkimFrame[]): number[] {
+  const count = Math.min(MAX_PROBES, Math.max(MIN_PROBES, Math.round(durationSec / SEC_PER_PROBE)));
+  const lo = 1;
+  const lastStart = durationSec - 1 - PROBE_SEC;
+  const span = (durationSec - 1 - lo) / count;
+  const starts: number[] = [];
+  for (let k = 0; k < count; k++) {
+    // A stretch may run on into the next section, which then starts looking after it
+    const from = Math.max(lo + span * k, k > 0 ? starts[k - 1] + PROBE_SEC : 0);
+    const to = Math.max(from, Math.min(lo + span * (k + 1), lastStart));
+    let start = (from + to) / 2;
+    let best = -Infinity;
+    for (const f of skim) {
+      if (f.t < from || f.t > to) continue;
+      const inside = skim.filter((g) => g.t >= f.t && g.t <= f.t + PROBE_SEC);
+      const score = inside.reduce((s, g) => s + g.promise, 0) / inside.length;
+      if (score > best) {
+        best = score;
+        start = f.t;
+      }
+    }
+    starts.push(Number(start.toFixed(3)));
+  }
+  return starts;
+}
+
+const sharpness = (blur: number, ref: number) => Math.min(1, Math.max(0, (blur / ref - 0.45) / 0.5));
+const exposureOk = (luma: number) => Math.min(1, Math.max(0, (luma - 0.06) / 0.2), Math.max(0, (0.95 - luma) / 0.2));
+
 async function measureMoments(filePath: string, durationSec: number): Promise<ClipMoments> {
   const windows: Array<[number, number]> =
     durationSec <= FULL_READ_SEC
       ? [[0, durationSec]]
-      : Array.from({ length: PROBE_WINDOWS }, (_, k): [number, number] => [
-          1 + ((durationSec - PROBE_SEC - 2) * k) / (PROBE_WINDOWS - 1),
-          PROBE_SEC,
-        ]);
+      : probeStarts(durationSec, await skimClip(filePath, durationSec)).map((t): [number, number] => [t, PROBE_SEC]);
 
   const runs: FrameStats[][] = [];
   for (const [start, len] of windows) {
@@ -211,7 +283,13 @@ async function measureMoments(filePath: string, durationSec: number): Promise<Cl
 
   let best: { q: number; frame: FrameStats } | null = null;
   const moments: Moment[] = [];
+  const looks: NonNullable<ClipMoments["looks"]> = [];
+  const lookEvery = Math.round(PROBE_SEC * SAMPLE_FPS);
   for (const run of runs) {
+    for (let i = 0; i < run.length; i += lookEvery) {
+      const mid = run[Math.min(run.length - 1, i + Math.floor(Math.min(lookEvery, run.length - i) / 2))];
+      looks.push({ t: Number(mid.t.toFixed(3)), signature: signatureOf(mid.y) });
+    }
     // Camera velocity between consecutive samples, in frame-widths per second
     const vel = run.map((f, i) =>
       i === 0
@@ -229,8 +307,8 @@ async function measureMoments(filePath: string, durationSec: number): Promise<Cl
       const jerk = (Math.hypot(next.x - v.x, next.y - v.y) / W) * SAMPLE_FPS;
       // A slow deliberate pan is fine; whips and jitter are not
       const steady = 1 / (1 + (speed / 0.45) ** 2 + (jerk / 0.22) ** 2);
-      const sharp = Math.min(1, Math.max(0, (f.blur / sharpRef - 0.45) / 0.5));
-      const exposed = Math.min(1, Math.max(0, (f.luma - 0.06) / 0.2), Math.max(0, (0.95 - f.luma) / 0.2));
+      const sharp = sharpness(f.blur, sharpRef);
+      const exposed = exposureOk(f.luma);
       const activity =
         i === 0 ? 0 : Math.min(1, residualMotion(run[i - 1].y, f.y, v.x, v.y) / 12);
       const q = steady * 0.45 + sharp * 0.25 + exposed * 0.2 + activity * 0.1;
@@ -239,13 +317,14 @@ async function measureMoments(filePath: string, durationSec: number): Promise<Cl
         t: Number(f.t.toFixed(3)),
         q: Number(q.toFixed(3)),
         activity: Number(activity.toFixed(3)),
+        shake: Number(jerk.toFixed(3)),
         luma: Number(f.luma.toFixed(3)),
         u: Number(f.u.toFixed(1)),
         v: Number(f.v.toFixed(1)),
       });
     });
   }
-  return { moments, signature: signatureOf(best!.frame.y) };
+  return { moments, signature: signatureOf(best!.frame.y), looks };
 }
 
 export interface MomentWindow {
@@ -253,6 +332,7 @@ export interface MomentWindow {
   /** 0..1 average quality, pulled down by the worst instant inside the window */
   score: number;
   activity: number;
+  shake: number;
   luma: number;
   u: number;
   v: number;
@@ -279,6 +359,7 @@ export function bestWindow(
     let sum = 0;
     let worst = 1;
     let act = 0;
+    let shake = 0;
     let luma = 0;
     let u = 0;
     let v = 0;
@@ -290,6 +371,7 @@ export function bestWindow(
       sum += m.q;
       worst = Math.min(worst, m.q);
       act += m.activity;
+      shake += m.shake ?? 0;
       luma += m.luma;
       u += m.u;
       v += m.v;
@@ -300,7 +382,7 @@ export function bestWindow(
     const rank = score - (nearSec === undefined ? 0 : Math.min(0.3, Math.abs(start + needSec / 2 - nearSec) * 0.06));
     if (rank > bestRank) {
       bestRank = rank;
-      best = { startSec: start, score, activity: act / n, luma: luma / n, u: u / n, v: v / n };
+      best = { startSec: start, score, activity: act / n, shake: shake / n, luma: luma / n, u: u / n, v: v / n };
     }
   }
   return best;
