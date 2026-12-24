@@ -1391,80 +1391,25 @@ export function CreatorStudio() {
             </div>
           )}
 
-          {tab === "studio" && studioView === "editor" && desktopBridge && (
-            <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.05] p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
-                  <KeyRound className="h-4 w-4" />
-                  <span>Desktop Mode (Zero Upload · 20GB+ Local Compute)</span>
-                </div>
-                {desktopStatus && (
-                  <span className="text-[11px] text-emerald-200">{desktopStatus}</span>
-                )}
-              </div>
-              <div className="grid gap-3 sm:grid-cols-3">
-                <input
-                  type="text"
-                  value={licenseKey}
-                  onChange={(e) => setLicenseKey(e.target.value)}
-                  placeholder="Enter License Key (e.g. REEL-XXXX-XXXX)"
-                  className="rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2 font-mono text-xs text-white placeholder:text-zinc-500 focus:border-emerald-400/50 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const picked = await desktopBridge.pickMediaFiles();
-                    if (picked?.length) {
-                      setLocalPaths((prev) => [...prev, ...picked].slice(0, 15));
-                    }
-                  }}
-                  className="inline-flex items-center justify-center gap-2 rounded-lg border border-white/15 bg-[#0c0c0f] px-3 py-2 text-xs font-medium text-white hover:border-white/30 cursor-pointer"
-                >
-                  <FolderOpen className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>Pick Clips ({localPaths.length})</span>
-                </button>
-                {desktopBridge.pickMediaFolder && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const picked = await desktopBridge.pickMediaFolder?.();
-                      if (picked?.length) {
-                        setLocalPaths(picked.slice(0, 15));
-                      }
-                    }}
-                    className="inline-flex items-center justify-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-200 hover:bg-emerald-500/20 cursor-pointer"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5 text-emerald-400" />
-                    <span>Select Whole Folder</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const picked = await desktopBridge.pickAudioFile();
-                    if (picked) setLocalAudioPath(picked);
-                  }}
-                  className="inline-flex items-center justify-center gap-2 rounded-lg border border-white/15 bg-[#0c0c0f] px-3 py-2 text-xs font-medium text-white hover:border-white/30 cursor-pointer"
-                >
-                  <Music className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>{localAudioPath ? "Custom Audio Selected" : "Pick Local Audio"}</span>
-                </button>
-              </div>
-            </div>
-          )}
-
           {tab === "studio" && studioView === "editor" && (
             <div className="grid gap-6 lg:grid-cols-12">
               {/* Left Editor Controls (Exact ReelGenerator Engine Inputs) */}
               <div className="lg:col-span-7 space-y-5">
                 <section className="rounded-xl border border-white/[0.07] bg-[#111114] p-5 space-y-4">
-                  <div>
-                    <h2 className="text-sm font-semibold text-white">
-                      Generate Reel (ReelGenerator Engine)
-                    </h2>
-                    <p className="text-xs text-zinc-400">
-                      Uses your selected blueprint/recipe and local footage folder to sync cuts to music beats.
-                    </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-semibold text-white">
+                        Generate Reel (ReelGenerator Engine)
+                      </h2>
+                      <p className="text-xs text-zinc-400">
+                        Uses your selected blueprint/recipe and local footage folder to sync cuts to music beats.
+                      </p>
+                    </div>
+                    {desktopStatus && (
+                      <span className="rounded-md border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-300">
+                        {desktopStatus}
+                      </span>
+                    )}
                   </div>
 
                   <div>
