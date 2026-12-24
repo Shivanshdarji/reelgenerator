@@ -3,6 +3,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import OpenAI from "openai";
 import { analyzeAudioSpikes, type AudioAnalysisResult } from "./audio-analyzer";
+import { recordLearnedPatterns } from "./db";
+import {
+  analyzeAudioFrequencyBands,
+  correlateAudioVisualChoreography,
+  type LearnedPatternInput,
+} from "./frequency-choreographer";
 import { runFfmpegCommand } from "./normalizer";
 import type { Recipe } from "./recipe-schema";
 
@@ -660,13 +666,27 @@ export async function extractBlueprint(opts: ExtractOptions): Promise<ExtractedB
     }
   }
 
-  await opts.onProgress?.(78, "Analyzing visual effects, flashes, & per-cut Vision shots...");
-  const [signals, visionHints] = await Promise.all([
+  await opts.onProgress?.(78, "Analyzing 3-band frequencies, visual effects, & Vision shots...");
+  const [signals, visionHints, bandEnv] = await Promise.all([
     analyzeVisualSignals(videoPath),
     detectVisionStyleHints(videoPath, outputDir, totalDuration, starts),
+    audioPath
+      ? analyzeAudioFrequencyBands(audioPath, totalDuration).catch(() => ({
+          hz: 10,
+          bass: [],
+          vocal: [],
+          high: [],
+        }))
+      : Promise.resolve({ hz: 10, bass: [], vocal: [], high: [] }),
   ]);
 
-  await opts.onProgress?.(88, "Generating blueprint recipe...");
+  const choreography = correlateAudioVisualChoreography({
+    starts,
+    totalDuration,
+    envelope: bandEnv,
+  });
+
+  await opts.onProgress?.(88, "Generating choreography-matched blueprint recipe...");
   const recipe = buildRecipe(
     recipeId,
     pacing,
@@ -677,9 +697,43 @@ export async function extractBlueprint(opts: ExtractOptions): Promise<ExtractedB
     visionHints
   );
 
-  // Annotate each cut segment in the timeline with learned Vision shots + flash/whip/zoom & B&W/invert looks
+  // Merge frequency-band choreography transitions & fast<->slow speed ramps
+  const uniqueTrans = Array.from(new Set(choreography.map((c) => c.suggestedTransition)));
+  if (uniqueTrans.length > 0) {
+    recipe.transition_set = uniqueTrans.slice(0, 6).map((name) => ({
+      type: "xfade" as const,
+      name,
+      duration_sec: name === "dissolve" || name === "fade" ? 0.3 : 0.16,
+    }));
+  }
+
+  // Detect real fast_to_slow / slow_to_fast shifts from reference reel & bind to slots
+  const hasFastToSlow = choreography.some((c) => c.paceShift === "fast_to_slow");
+  const hasSlowToFast = choreography.some((c) => c.paceShift === "slow_to_fast");
+  if (hasFastToSlow && recipe.slots.some((s) => s.id === "segment_2")) {
+    recipe.pacing.speed_ramps.push({
+      slot_id: "segment_2",
+      segments: [
+        { ratio: 0.35, speed: 1.45 },
+        { ratio: 0.65, speed: 0.6 },
+      ],
+    });
+  }
+  if (hasSlowToFast && recipe.slots.some((s) => s.id === "segment_3")) {
+    recipe.pacing.speed_ramps.push({
+      slot_id: "segment_3",
+      segments: [
+        { ratio: 0.45, speed: 0.7 },
+        { ratio: 0.55, speed: 1.4 },
+      ],
+    });
+  }
+
+  // Annotate each cut segment in the timeline with Vision shots + 3-band choreography + signalstats looks
   const VALID_SHOTS = new Set(["wide", "medium", "close", "any"]);
   const VALID_SUBJECTS = new Set(["crowd", "speaker", "stage", "people", "group", "activity", "product", "venue", "detail", "any"]);
+  const learnedBatch: LearnedPatternInput[] = [];
+
   recipe.timeline = starts.map((t, idx) => {
     const nextT = starts[idx + 1] ?? totalDuration;
     const segDur = nextT - t;
@@ -691,6 +745,7 @@ export async function extractBlueprint(opts: ExtractOptions): Promise<ExtractedB
       ? segFrames.reduce((s, f) => s + f.satavg, 0) / segFrames.length
       : signals.avgSat;
 
+    const choreo = choreography[idx];
     const vCut = visionHints?.cuts?.[idx];
     const shot = vCut?.shot && VALID_SHOTS.has(vCut.shot) ? vCut.shot : "any";
     const subject = vCut?.subject && VALID_SUBJECTS.has(vCut.subject) ? vCut.subject : "any";
@@ -705,9 +760,26 @@ export async function extractBlueprint(opts: ExtractOptions): Promise<ExtractedB
     else if (maxY > 215 || maxDif > 42) fx = "flash";
     else if (segDur < 0.65 || maxDif > 24) fx = "whip";
     else if (idx === 0 || maxDif > 12) fx = "zoom";
+    else if (choreo && choreo.suggestedFx !== "none") fx = choreo.suggestedFx;
+
+    if (choreo) {
+      const patternKey = `${choreo.trigger}:${choreo.paceShift}:${fx}:${look}:${choreo.suggestedEffect}`;
+      learnedBatch.push({
+        patternKey,
+        trigger: choreo.trigger,
+        paceShift: choreo.paceShift,
+        fx,
+        look,
+        transitionName: choreo.suggestedTransition,
+        effectPrimitive: choreo.suggestedEffect,
+      });
+    }
 
     return { t, shot, subject, look, fx };
   });
+
+  // Self-learning: persist newly observed frequency -> effect choreography patterns
+  await recordLearnedPatterns(learnedBatch).catch(() => {});
   recipe.duration.target_sec = Number(totalDuration.toFixed(1));
 
   // Write recipe to output dir

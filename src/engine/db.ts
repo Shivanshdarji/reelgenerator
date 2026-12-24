@@ -9,6 +9,18 @@ import type {
   ControlledUserAccount,
 } from "./control-store";
 import type { UserBlueprintRecord } from "./blueprint-store";
+import type { LearnedPatternInput } from "./frequency-choreographer";
+
+export interface LearnedPatternRecord extends LearnedPatternInput {
+  hitCount: number;
+  updatedAt: string;
+}
+
+const PATTERNS_FALLBACK_PATH = path.resolve(
+  process.cwd(),
+  "storage",
+  "learned-patterns.json"
+);
 
 export interface ReelHistoryRecord {
   id: string;
@@ -130,6 +142,18 @@ export async function ensurePgSchema(): Promise<void> {
           duration_sec REAL,
           render_ms INTEGER,
           detail TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS learned_patterns (
+          pattern_key TEXT PRIMARY KEY,
+          trigger TEXT NOT NULL,
+          pace_shift TEXT NOT NULL,
+          fx TEXT NOT NULL,
+          look TEXT NOT NULL,
+          transition_name TEXT NOT NULL,
+          effect_primitive TEXT NOT NULL,
+          hit_count INTEGER NOT NULL DEFAULT 1,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
       `);
     })();
@@ -425,4 +449,78 @@ function mapHistoryRow(r: any): ReelHistoryRecord {
     errorMessage: r.error_message ?? undefined,
     createdAt: new Date(r.created_at).toISOString(),
   };
+}
+
+export async function recordLearnedPatterns(
+  patterns: LearnedPatternInput[]
+): Promise<void> {
+  if (patterns.length === 0) return;
+
+  if (hasPostgres()) {
+    await ensurePgSchema();
+    const pool = getPool();
+    for (const p of patterns) {
+      await pool.query(
+        `INSERT INTO learned_patterns (pattern_key, trigger, pace_shift, fx, look, transition_name, effect_primitive, hit_count, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 1, NOW())
+         ON CONFLICT (pattern_key) DO UPDATE SET
+           hit_count = learned_patterns.hit_count + 1,
+           updated_at = NOW()`,
+        [p.patternKey, p.trigger, p.paceShift, p.fx, p.look, p.transitionName, p.effectPrimitive]
+      );
+    }
+    return;
+  }
+
+  let existing: LearnedPatternRecord[] = [];
+  try {
+    const raw = await fs.readFile(PATTERNS_FALLBACK_PATH, "utf8");
+    existing = JSON.parse(raw) as LearnedPatternRecord[];
+  } catch {
+    existing = [];
+  }
+  const map = new Map<string, LearnedPatternRecord>(existing.map((e) => [e.patternKey, e]));
+  const now = new Date().toISOString();
+  for (const p of patterns) {
+    const prev = map.get(p.patternKey);
+    if (prev) {
+      prev.hitCount += 1;
+      prev.updatedAt = now;
+    } else {
+      map.set(p.patternKey, { ...p, hitCount: 1, updatedAt: now });
+    }
+  }
+  const next = Array.from(map.values()).sort((a, b) => b.hitCount - a.hitCount);
+  await fs.mkdir(path.dirname(PATTERNS_FALLBACK_PATH), { recursive: true });
+  const tmp = `${PATTERNS_FALLBACK_PATH}.${process.pid}.${Date.now()}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(next, null, 2), "utf8");
+  await fs.rename(tmp, PATTERNS_FALLBACK_PATH);
+}
+
+export async function listLearnedPatterns(): Promise<LearnedPatternRecord[]> {
+  if (hasPostgres()) {
+    await ensurePgSchema();
+    const pool = getPool();
+    const res = await pool.query(
+      "SELECT * FROM learned_patterns ORDER BY hit_count DESC LIMIT 200"
+    );
+    return res.rows.map((r) => ({
+      patternKey: r.pattern_key,
+      trigger: r.trigger,
+      paceShift: r.pace_shift,
+      fx: r.fx,
+      look: r.look,
+      transitionName: r.transition_name,
+      effectPrimitive: r.effect_primitive,
+      hitCount: Number(r.hit_count),
+      updatedAt: new Date(r.updated_at).toISOString(),
+    }));
+  }
+
+  try {
+    const raw = await fs.readFile(PATTERNS_FALLBACK_PATH, "utf8");
+    return JSON.parse(raw) as LearnedPatternRecord[];
+  } catch {
+    return [];
+  }
 }
