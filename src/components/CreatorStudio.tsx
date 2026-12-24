@@ -54,8 +54,18 @@ interface DesktopBridge {
     recipeId: string;
     look: string;
     accentColor: string;
-  }) => Promise<{ ok: boolean; outputPath?: string; error?: string; quota?: { used: number; limit: number } }>;
+  }) => Promise<{
+    ok: boolean;
+    outputPath?: string;
+    previewUrl?: string;
+    durationSec?: number;
+    cutCount?: number;
+    error?: string;
+    quota?: { used: number; limit: number };
+  }>;
+  openOutputFolder?: (filePath: string) => Promise<void>;
   onUpdateStatus?: (cb: (status: string) => void) => void;
+  onRenderProgress?: (cb: (data: { progress: number; stage: string }) => void) => void;
   googleSignIn?: (opts: { supabaseUrl: string; codeChallenge: string }) => Promise<string>;
 }
 
@@ -212,6 +222,24 @@ export function CreatorStudio() {
       setDesktopBridge(window.reelDesktop);
       setLicenseKey(savedKey);
       window.reelDesktop.onUpdateStatus?.((msg) => setDesktopStatus(msg));
+      window.reelDesktop.onRenderProgress?.(({ progress, stage }) => {
+        setJob((prev) => ({
+          id: prev?.id || `local_${Date.now()}`,
+          status: progress >= 100 ? "COMPLETED" : "PROCESSING",
+          progress,
+          stage,
+          brandName: prev?.brandName || "AppDice",
+          style: prev?.style || "auto",
+          look: prev?.look || "warm-cafe",
+          seed: prev?.seed || 1,
+          createdAt: prev?.createdAt || new Date().toISOString(),
+          outputFile: prev?.outputFile,
+          recipeId: prev?.recipeId,
+          cutCount: prev?.cutCount,
+          durationSec: prev?.durationSec,
+          spikeSynced: prev?.spikeSynced,
+        }));
+      });
     } else if (savedKey) {
       setLicenseKey(savedKey);
     }
@@ -572,6 +600,18 @@ export function CreatorStudio() {
       setSubmitting(true);
       setError(null);
       setDesktopStatus("Authorizing license with Cloud Control Plane & rendering locally...");
+      setJob({
+        id: `local_${Date.now()}`,
+        status: "PROCESSING",
+        progress: 5,
+        stage: "Starting local render...",
+        brandName: brandName || "AppDice",
+        style,
+        look,
+        seed: customSeed || 1,
+        createdAt: new Date().toISOString(),
+        recipeId,
+      });
       window.localStorage.setItem("appdice_desktop_license", licenseKey.trim());
       try {
         const res = await desktopBridge.renderLocalReel({
@@ -592,12 +632,33 @@ export function CreatorStudio() {
         if (!res.ok) {
           setError(res.error || "Desktop render failed.");
           setDesktopStatus(null);
+          setJob((prev) =>
+            prev
+              ? { ...prev, status: "FAILED", errorMessage: res.error || "Desktop render failed." }
+              : null
+          );
           return;
         }
         setDesktopStatus(
           `Rendered locally -> ${res.outputPath}${res.quota ? ` (Quota: ${res.quota.used}/${res.quota.limit})` : ""}`
         );
         const selectedTpl = recipes.find((r) => r.id === recipeId);
+        setJob({
+          id: `local_${Date.now()}`,
+          status: "COMPLETED",
+          progress: 100,
+          stage: "Completed (100%)",
+          brandName: brandName || "AppDice",
+          style,
+          look,
+          seed: customSeed || 1,
+          outputFile: res.previewUrl || res.outputPath,
+          recipeId,
+          durationSec: res.durationSec ?? selectedTpl?.target_sec ?? 15,
+          cutCount: res.cutCount ?? 0,
+          spikeSynced: true,
+          createdAt: new Date().toISOString(),
+        });
         fetch("/api/control/history", {
           method: "POST",
           headers: { "Content-Type": "application/json" },

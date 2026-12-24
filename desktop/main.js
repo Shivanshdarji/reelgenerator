@@ -3,6 +3,7 @@ const http = require("node:http");
 const path = require("node:path");
 const os = require("node:os");
 const fs = require("node:fs/promises");
+const fsSync = require("node:fs");
 const crypto = require("node:crypto");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
@@ -36,6 +37,57 @@ function sendUpdateStatus(msg) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send("reel:update-status", msg);
   }
+}
+
+function sendRenderProgress(progress, stage) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("reel:render-progress", { progress, stage });
+  }
+}
+
+let previewPort = 47616;
+function startLocalPreviewServer() {
+  const outDir = path.join(app.getPath("videos"), "AppDice-Reels");
+  const server = http.createServer((req, res) => {
+    const rawName = decodeURIComponent((req.url || "/").split("?")[0].replace(/^\/+/, ""));
+    const safeName = path.basename(rawName);
+    if (!safeName || !safeName.endsWith(".mp4")) {
+      res.writeHead(404);
+      return res.end();
+    }
+    const filePath = path.join(outDir, safeName);
+    fsSync.stat(filePath, (err, stat) => {
+      if (err || !stat.isFile()) {
+        res.writeHead(404);
+        return res.end();
+      }
+      const range = req.headers.range;
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      if (range) {
+        const [startStr, endStr] = range.replace(/bytes=/, "").split("-");
+        const start = parseInt(startStr, 10) || 0;
+        const end = endStr ? parseInt(endStr, 10) : stat.size - 1;
+        res.writeHead(206, {
+          "Content-Range": `bytes ${start}-${end}/${stat.size}`,
+          "Accept-Ranges": "bytes",
+          "Content-Length": end - start + 1,
+          "Content-Type": "video/mp4",
+        });
+        fsSync.createReadStream(filePath, { start, end }).pipe(res);
+      } else {
+        res.writeHead(200, {
+          "Content-Length": stat.size,
+          "Accept-Ranges": "bytes",
+          "Content-Type": "video/mp4",
+        });
+        fsSync.createReadStream(filePath).pipe(res);
+      }
+    });
+  });
+  server.listen(0, "127.0.0.1", () => {
+    const addr = server.address();
+    if (addr && typeof addr === "object") previewPort = addr.port;
+  });
 }
 
 async function scanFolderForMedia(dirPath, collected = [], maxFiles = 30) {
@@ -103,7 +155,7 @@ async function probeLocalMedia(filePath) {
   };
 }
 
-async function renderBlueprintLocally({ blueprint, localAudioPath, outputPath }) {
+async function renderBlueprintLocally({ blueprint, localAudioPath, outputPath, onProgress }) {
   const workDir = await fs.mkdtemp(path.join(os.tmpdir(), "appdice-local-"));
   try {
     const segPaths = [];
@@ -113,6 +165,8 @@ async function renderBlueprintLocally({ blueprint, localAudioPath, outputPath })
       if (!slot || typeof slot.filePath !== "string" || !slot.filePath) {
         throw new Error(`Missing filePath for slot ${i}`);
       }
+      const pct = 40 + Math.round(((i + 1) / Math.max(1, slots.length)) * 48);
+      onProgress?.(pct, `Rendering segment ${i + 1}/${slots.length} locally...`);
       const segPath = path.join(workDir, `seg-${i}.mp4`);
       segPaths.push(segPath);
 
@@ -143,6 +197,7 @@ async function renderBlueprintLocally({ blueprint, localAudioPath, outputPath })
       await execFileAsync("ffmpeg", args);
     }
 
+    onProgress?.(92, "Joining cuts & muxing beat-synced audio...");
     const concatFile = path.join(workDir, "concat.txt");
     await fs.writeFile(
       concatFile,
@@ -204,6 +259,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  startLocalPreviewServer();
   createWindow();
   setupAutoUpdater();
 
@@ -324,6 +380,12 @@ ipcMain.handle("reel:pick-audio-file", async () => {
   return result.canceled ? null : result.filePaths[0] || null;
 });
 
+ipcMain.handle("reel:open-folder", async (_event, filePath) => {
+  if (typeof filePath === "string" && filePath) {
+    shell.showItemInFolder(filePath);
+  }
+});
+
 ipcMain.handle("reel:render-local", async (_event, payload) => {
   const deviceId = getStableDeviceId();
   const deviceLabel = `${os.hostname()} (${os.platform()})`;
@@ -333,6 +395,7 @@ ipcMain.handle("reel:render-local", async (_event, payload) => {
 
   try {
     sendUpdateStatus("Scanning local 4K/20GB media metadata...");
+    sendRenderProgress(10, "Scanning local footage folder...");
     const cleanStr = (s) => (typeof s === "string" ? s.trim().replace(/^["']+|["']+$/g, "").trim() : "");
     let targetPaths = Array.isArray(payload.localVideoPaths) ? payload.localVideoPaths : [];
     let resolvedAudioPath = cleanStr(payload.localAudioPath) || null;
@@ -353,9 +416,11 @@ ipcMain.handle("reel:render-local", async (_event, payload) => {
       return { ok: false, error: "No video or photo files found in the selected folder." };
     }
 
+    sendRenderProgress(22, `Probing ${targetPaths.length} local media files...`);
     const assets = await Promise.all(targetPaths.map((fp) => probeLocalMedia(fp)));
 
     sendUpdateStatus("Authorizing with Cloud Control Plane...");
+    sendRenderProgress(34, "Authorizing license & planning cuts...");
     const authRes = await fetch(`${CLOUD_API_URL}/api/control/authorize`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -395,11 +460,14 @@ ipcMain.handle("reel:render-local", async (_event, payload) => {
     const outPath = path.join(outDir, `reel-${Date.now()}.mp4`);
 
     sendUpdateStatus("Rendering 1080x1920 MP4 locally via FFmpeg demux-seek...");
+    sendRenderProgress(40, "Starting local FFmpeg render...");
     await renderBlueprintLocally({
       blueprint: authData.blueprint,
       localAudioPath: resolvedAudioPath,
       outputPath: outPath,
+      onProgress: sendRenderProgress,
     });
+    sendRenderProgress(98, "Finalizing output & reporting telemetry...");
 
     await fetch(`${CLOUD_API_URL}/api/control/telemetry`, {
       method: "POST",
@@ -416,9 +484,14 @@ ipcMain.handle("reel:render-local", async (_event, payload) => {
       }),
     }).catch(() => {});
 
+    sendRenderProgress(100, "Reel generated!");
+    const previewUrl = `http://127.0.0.1:${previewPort}/${encodeURIComponent(path.basename(outPath))}`;
     return {
       ok: true,
       outputPath: outPath,
+      previewUrl,
+      durationSec: authData.blueprint?.totalDurationSec || 15,
+      cutCount: authData.blueprint?.slots?.length || 0,
       quota: authData.quota,
     };
   } catch (err) {
