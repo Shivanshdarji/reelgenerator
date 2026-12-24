@@ -8,6 +8,7 @@ const crypto = require("node:crypto");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 const { autoUpdater } = require("electron-updater");
+const engineBundle = require("./engine-bundle.cjs");
 
 const execFileAsync = promisify(execFile);
 
@@ -416,11 +417,14 @@ ipcMain.handle("reel:render-local", async (_event, payload) => {
       return { ok: false, error: "No video or photo files found in the selected folder." };
     }
 
-    sendRenderProgress(22, `Probing ${targetPaths.length} local media files...`);
-    const assets = await Promise.all(targetPaths.map((fp) => probeLocalMedia(fp)));
+    sendRenderProgress(18, `Scoring ${targetPaths.length} clips (sharpness, motion, HDR)...`);
+    const assets = await engineBundle.scoreLocalMedia(targetPaths);
+
+    sendRenderProgress(28, "Analyzing music beats & transient spikes...");
+    const audioAnalysis = await engineBundle.analyzeLocalAudio(resolvedAudioPath).catch(() => null);
 
     sendUpdateStatus("Authorizing with Cloud Control Plane...");
-    sendRenderProgress(34, "Authorizing license & planning cuts...");
+    sendRenderProgress(35, "Authorizing license & planning blueprint...");
     const authRes = await fetch(`${CLOUD_API_URL}/api/control/authorize`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -431,12 +435,15 @@ ipcMain.handle("reel:render-local", async (_event, payload) => {
         appVersion: APP_VERSION,
         recipeId: payload.recipeId || "auto",
         style: payload.style || "auto",
-        look: payload.look || "warm-cafe",
+        look: payload.look || "auto",
         brandName: payload.brandName || "",
         hook: payload.hook || "",
         captions: payload.captions || "",
         cta: payload.cta || "",
         accentColor: payload.accentColor || "#10B981",
+        bpm: audioAnalysis?.bpm ?? 120,
+        spikesSec: audioAnalysis?.spikesSec ?? [],
+        beatGridSec: audioAnalysis?.beatGridSec ?? [],
         assets,
       }),
     });
@@ -459,15 +466,19 @@ ipcMain.handle("reel:render-local", async (_event, payload) => {
     await fs.mkdir(outDir, { recursive: true });
     const outPath = path.join(outDir, `reel-${Date.now()}.mp4`);
 
-    sendUpdateStatus("Rendering 1080x1920 MP4 locally via FFmpeg demux-seek...");
-    sendRenderProgress(40, "Starting local FFmpeg render...");
-    await renderBlueprintLocally({
+    sendUpdateStatus("Rendering 1080x1920 MP4 locally via ReelGenerator Engine...");
+    sendRenderProgress(40, "Compiling FFmpeg filtergraph & effects...");
+    await engineBundle.compileAndRenderLocalReel({
+      recipe: authData.recipe,
       blueprint: authData.blueprint,
-      localAudioPath: resolvedAudioPath,
+      audioPath: resolvedAudioPath,
       outputPath: outPath,
-      onProgress: sendRenderProgress,
+      onProgress: (pct, stage) => {
+        const mapped = Math.min(98, Math.max(40, Math.round(40 + (pct / 100) * 58)));
+        sendRenderProgress(mapped, stage);
+      },
     });
-    sendRenderProgress(98, "Finalizing output & reporting telemetry...");
+    sendRenderProgress(99, "Finalizing output & reporting telemetry...");
 
     await fetch(`${CLOUD_API_URL}/api/control/telemetry`, {
       method: "POST",
