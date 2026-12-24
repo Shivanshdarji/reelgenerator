@@ -325,9 +325,9 @@ async function analyzeVisualSignals(videoPath: string): Promise<VisualSignalSumm
   const avgSat = frames.reduce((s, f) => s + f.satavg, 0) / frames.length;
   const avgU = frames.reduce((s, f) => s + f.uavg, 0) / frames.length;
   const avgV = frames.reduce((s, f) => s + f.vavg, 0) / frames.length;
-  const flashCount = frames.filter((f) => f.yavg > 215 || f.ydif > 42).length;
-  const whipCount = frames.filter((f) => f.ydif > 22 && f.ydif <= 42).length;
-  const bwCount = frames.filter((f) => f.satavg < 16).length;
+  const flashCount = frames.filter((f) => f.yavg > 235).length;
+  const whipCount = frames.filter((f) => f.ydif > 28 && f.ydif <= 50).length;
+  const bwCount = frames.filter((f) => f.satavg < 8).length;
 
   return { avgY, avgSat, avgU, avgV, flashCount, whipCount, bwCount, frames };
 }
@@ -362,26 +362,31 @@ async function detectVisionStyleHints(
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) return null;
   try {
-    const segCount = Math.min(16, starts.length);
+    const segCount = Math.min(12, starts.length);
     const sampleTimes = Array.from({ length: segCount }, (_, i) => {
       const s = starts[i];
       const e = starts[i + 1] ?? totalDuration;
-      return Math.max(0.08, Math.min(totalDuration - 0.08, (s + e) / 2));
+      return Math.max(0.08, Math.min(totalDuration - 0.15, (s + e) / 2));
     });
     const images: Array<{ type: "image_url"; image_url: { url: string; detail: "low" } }> = [];
     for (let i = 0; i < sampleTimes.length; i++) {
       const imgPath = path.join(outputDir, `vision-${i}.jpg`);
-      await runFfmpegCommand(
-        ["-y", "-v", "error", "-ss", sampleTimes[i].toFixed(2), "-i", videoPath, "-frames:v", "1", "-vf", "scale=240:-1", imgPath],
-        outputDir
-      );
-      const b64 = (await fs.readFile(imgPath)).toString("base64");
-      images.push({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${b64}`, detail: "low" } });
+      try {
+        await runFfmpegCommand(
+          ["-y", "-v", "error", "-ss", sampleTimes[i].toFixed(2), "-i", videoPath, "-frames:v", "1", "-vf", "scale=240:-1", imgPath],
+          outputDir
+        );
+        const b64 = (await fs.readFile(imgPath)).toString("base64");
+        images.push({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${b64}`, detail: "low" } });
+      } catch (frameErr) {
+        console.warn("[VisionManager] Frame sample skipped:", i, frameErr);
+      }
     }
+    if (images.length === 0) return null;
     const client = new OpenAI({ apiKey });
     const resp = await client.chat.completions.create({
       model: "gpt-4o-mini",
-      max_tokens: 950,
+      max_tokens: 1100,
       response_format: { type: "json_object" },
       messages: [
         {
@@ -409,7 +414,8 @@ async function detectVisionStyleHints(
     });
     const parsed = JSON.parse(resp.choices[0]?.message?.content || "{}");
     return parsed as VisionManagerPlan;
-  } catch {
+  } catch (err) {
+    console.error("[VisionManager] OpenAI call failed:", err);
     return null;
   }
 }
@@ -832,17 +838,17 @@ export async function extractBlueprint(opts: ExtractOptions): Promise<ExtractedB
     const shot = vCut?.shot && VALID_SHOTS.has(vCut.shot) ? vCut.shot : "any";
     const subject = vCut?.subject && VALID_SUBJECTS.has(vCut.subject) ? vCut.subject : "any";
     const look: "normal" | "bw" | "invert" =
-      vCut?.look === "bw" || avgSegSat < 15
+      vCut?.look === "bw" || avgSegSat < 8
         ? "bw"
-        : vCut?.look === "invert" || (minY < 22 && maxDif > 45)
+        : vCut?.look === "invert" || (minY < 18 && maxDif > 55)
           ? "invert"
           : "normal";
     let fx: "none" | "whip" | "flash" | "zoom" = "none";
     if (vCut?.fx && vCut.fx !== "none") fx = vCut.fx;
-    else if (maxY > 215 || maxDif > 42) fx = "flash";
-    else if (segDur < 0.65 || maxDif > 24) fx = "whip";
-    else if (idx === 0 || maxDif > 12) fx = "zoom";
-    else if (choreo && choreo.suggestedFx !== "none") fx = choreo.suggestedFx;
+    else if (maxY > 235) fx = "flash";
+    else if (segDur < 0.6 || maxDif > 32) fx = "whip";
+    else if (idx === 0 || maxDif > 16) fx = "zoom";
+    else if (choreo && choreo.suggestedFx !== "none" && choreo.suggestedFx !== "flash") fx = choreo.suggestedFx;
 
     if (choreo) {
       const patternKey = `${choreo.trigger}:${choreo.paceShift}:${fx}:${look}:${choreo.suggestedEffect}`;
@@ -874,6 +880,7 @@ export async function extractBlueprint(opts: ExtractOptions): Promise<ExtractedB
     `Pacing: ${pacing.mode} | Drop at ${(pacing.dropTimestampRatio * 100).toFixed(0)}%`,
     `Transitions: ${(transitions.hardCutRatio * 100).toFixed(0)}% hard cuts${transitions.hasDissolves ? " + dissolves" : ""}`,
     audio ? `Audio: ${audio.bpm} BPM | ${audio.spikesSec.length} spikes | Beat-sync: ${(beatSyncScore * 100).toFixed(0)}%` : "Audio: none detected",
+    visionHints ? `AI Manager: ${visionHints.paceProfile ?? "auto"} pace | ${visionHints.cuts?.length ?? 0} shots tagged` : "AI Manager: fallback mode",
     `Recipe saved: ${recipeId}.json`,
   ].join("\n");
 
