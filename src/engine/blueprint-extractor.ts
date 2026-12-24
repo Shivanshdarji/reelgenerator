@@ -339,17 +339,26 @@ interface VisionCutAnnotation {
   fx?: "none" | "whip" | "flash" | "zoom";
 }
 
+interface VisionManagerPlan {
+  captionPreset?: "karaoke-pop" | "pop-in" | "clean" | "sticker-pill";
+  accentHex?: string;
+  hasTextHook?: boolean;
+  paceProfile?: "slow" | "medium" | "fast" | "mixed";
+  gradePreset?: "clean" | "warm-cafe" | "punchy" | "teal-orange" | "film";
+  dualLayerOverlay?: { enabled: boolean; shape?: "circle" | "card" };
+  motionDirections?: Array<"zoom_in" | "zoom_out" | "pan_left" | "pan_right" | "shake" | "static">;
+  allowedEffects?: Array<
+    "punch_zoom" | "punch_pull" | "drift_pan" | "soft_fade" | "beat_pump" | "whip_shake" | "flash_cut" | "glitch_rgb" | "motion_blur_hit"
+  >;
+  cuts?: VisionCutAnnotation[];
+}
+
 async function detectVisionStyleHints(
   videoPath: string,
   outputDir: string,
   totalDuration: number,
   starts: number[]
-): Promise<{
-  captionPreset?: "karaoke-pop" | "pop-in" | "clean" | "sticker-pill";
-  accentHex?: string;
-  hasTextHook?: boolean;
-  cuts?: VisionCutAnnotation[];
-} | null> {
+): Promise<VisionManagerPlan | null> {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) return null;
   try {
@@ -372,7 +381,7 @@ async function detectVisionStyleHints(
     const client = new OpenAI({ apiKey });
     const resp = await client.chat.completions.create({
       model: "gpt-4o-mini",
-      max_tokens: 700,
+      max_tokens: 950,
       response_format: { type: "json_object" },
       messages: [
         {
@@ -380,7 +389,18 @@ async function detectVisionStyleHints(
           content: [
             {
               type: "text",
-              text: `Analyze these ${images.length} sequential cut frames from a reference reel. Return JSON: {"captionPreset":"karaoke-pop"|"pop-in"|"clean"|"sticker-pill","accentHex":"#RRGGBB","hasTextHook":boolean,"cuts":[{"shot":"wide"|"medium"|"close"|"any","subject":"crowd"|"speaker"|"stage"|"people"|"group"|"activity"|"product"|"venue"|"detail"|"any","look":"normal"|"bw"|"invert","fx":"none"|"whip"|"flash"|"zoom"}]} with 1 entry per frame.`,
+              text: `You are the Lead Video Editor & Template Manager. Inspect these ${images.length} sequential cut frames from a reference reel and extract ONLY the effects, layers, pacing, pan/zoom directions, and looks that ACTUALLY appear (never add unnecessary effects). Return JSON:
+{
+  "captionPreset": "karaoke-pop"|"pop-in"|"clean"|"sticker-pill",
+  "accentHex": "#RRGGBB",
+  "hasTextHook": boolean,
+  "paceProfile": "slow"|"medium"|"fast"|"mixed",
+  "gradePreset": "clean"|"warm-cafe"|"punchy"|"teal-orange"|"film",
+  "dualLayerOverlay": { "enabled": boolean, "shape": "circle"|"card" },
+  "motionDirections": ["zoom_in"|"zoom_out"|"pan_left"|"pan_right"|"shake"|"static"],
+  "allowedEffects": ["punch_zoom"|"punch_pull"|"drift_pan"|"soft_fade"|"beat_pump"|"whip_shake"|"flash_cut"|"glitch_rgb"|"motion_blur_hit"],
+  "cuts": [{ "shot": "wide"|"medium"|"close"|"any", "subject": "crowd"|"speaker"|"stage"|"people"|"group"|"activity"|"product"|"venue"|"detail"|"any", "look": "normal"|"bw"|"invert", "fx": "none"|"whip"|"flash"|"zoom" }]
+}`,
             },
             ...images,
           ],
@@ -388,7 +408,7 @@ async function detectVisionStyleHints(
       ],
     });
     const parsed = JSON.parse(resp.choices[0]?.message?.content || "{}");
-    return parsed;
+    return parsed as VisionManagerPlan;
   } catch {
     return null;
   }
@@ -696,6 +716,68 @@ export async function extractBlueprint(opts: ExtractOptions): Promise<ExtractedB
     signals,
     visionHints
   );
+
+  // OpenAI Template Manager overrides: strip unnecessary effects, apply exact layers/pan/zoom/pace
+  if (visionHints) {
+    if (visionHints.dualLayerOverlay?.enabled) {
+      recipe.dual_layer_overlay = {
+        enabled: true,
+        start_ratio: 0.14,
+        end_ratio: 0.74,
+        shape: visionHints.dualLayerOverlay.shape === "card" ? "card" : "circle",
+        fg_scale: 0.64,
+        border_px: 6,
+        border_color: "white",
+      };
+    }
+
+    if (visionHints.gradePreset) {
+      recipe.grade.preset = visionHints.gradePreset;
+    }
+
+    const dirs = visionHints.motionDirections ?? [];
+    const allowed = new Set(visionHints.allowedEffects ?? []);
+    if (allowed.size > 0 || dirs.length > 0) {
+      const nextBody: Recipe["effects"]["body"] = [];
+      if (dirs.includes("zoom_in") || allowed.has("punch_zoom")) {
+        nextBody.push({ primitive: "punch_zoom", params: { start_scale: 1.0, end_scale: 1.07 } });
+      }
+      if (dirs.includes("zoom_out") || allowed.has("punch_pull")) {
+        nextBody.push({ primitive: "punch_pull", params: { start_scale: 1.08, end_scale: 1.0 } });
+      }
+      if (dirs.includes("pan_left")) {
+        nextBody.push({ primitive: "drift_pan", params: { direction: "left", distance_px: 45 } });
+      }
+      if (dirs.includes("pan_right")) {
+        nextBody.push({ primitive: "drift_pan", params: { direction: "right", distance_px: 45 } });
+      }
+      if (dirs.includes("shake") || allowed.has("whip_shake")) {
+        nextBody.push({ primitive: "whip_shake", params: { intensity: 6 } });
+      }
+      if (allowed.has("soft_fade")) {
+        nextBody.push({ primitive: "soft_fade", params: {} });
+      }
+      if (nextBody.length > 0) {
+        recipe.effects.body = nextBody;
+      }
+
+      if (!allowed.has("glitch_rgb")) {
+        recipe.effects.drop = recipe.effects.drop.filter((e) => e.primitive !== "glitch_rgb");
+      }
+      if (!allowed.has("whip_shake") && !dirs.includes("shake")) {
+        recipe.effects.hook = recipe.effects.hook.filter((e) => e.primitive !== "whip_shake");
+        recipe.effects.drop = recipe.effects.drop.filter((e) => e.primitive !== "whip_shake");
+      }
+      if (!allowed.has("flash_cut")) {
+        recipe.effects.hook = recipe.effects.hook.filter((e) => e.primitive !== "flash_cut");
+        recipe.effects.drop = recipe.effects.drop.filter((e) => e.primitive !== "flash_cut");
+      }
+    }
+
+    if (visionHints.paceProfile === "medium") {
+      recipe.pacing.speed_ramps = [];
+    }
+  }
 
   // Merge frequency-band choreography transitions & fast<->slow speed ramps
   const uniqueTrans = Array.from(new Set(choreography.map((c) => c.suggestedTransition)));
