@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authorizeAndConsumeRender } from "@/engine/control-store";
+import { listUserBlueprints } from "@/engine/blueprint-store";
 import type { ScoredMediaAsset } from "@/engine/media-scorer";
 import {
   PlaceholderValidationError,
@@ -83,7 +84,17 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { recipes } = await loadAllRecipes();
+    const [{ recipes: diskRecipes }, dbBlueprints] = await Promise.all([
+      loadAllRecipes(),
+      listUserBlueprints().catch(() => []),
+    ]);
+    const recipeMap = new Map(diskRecipes.map((r) => [r.id, r]));
+    for (const bp of dbBlueprints) {
+      if (bp.recipe && !recipeMap.has(bp.id)) {
+        recipeMap.set(bp.id, bp.recipe);
+      }
+    }
+    const recipes = Array.from(recipeMap.values());
     if (recipes.length === 0) {
       return NextResponse.json(
         { error: "No recipes available on control server." },

@@ -90,6 +90,7 @@ async function probeLocalMedia(filePath) {
 
   return {
     filePath,
+    filename: path.basename(filePath),
     originalName: path.basename(filePath),
     sizeBytes: stat.size,
     isImage,

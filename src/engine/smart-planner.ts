@@ -228,7 +228,8 @@ function pickInPoint(
   return Number(best.toFixed(2));
 }
 
-function cleanFilenamePhrase(filename: string): string {
+function cleanFilenamePhrase(filename?: string): string {
+  if (!filename || typeof filename !== "string") return "";
   const base = path.basename(filename, path.extname(filename));
   const cleaned = base
     .replace(/[-_]+/g, " ")
@@ -481,7 +482,10 @@ export function planReelFromRecipe(params: {
       slotId: `${seg.slot.id}_${i + 1}`,
       assetIndex: asset.index,
       filePath: asset.filePath,
-      filename: asset.filename,
+      filename:
+        asset.filename ||
+        (asset as { originalName?: string }).originalName ||
+        (asset.filePath ? path.basename(asset.filePath) : "clip.mp4"),
       isImage: asset.isImage,
       isHdr: asset.isHdr,
       srcFps: asset.fps,
