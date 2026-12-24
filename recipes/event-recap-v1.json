@@ -9,6 +9,7 @@
   "resolution": { "width": 1080, "height": 1920, "fps": 30 },
   "duration": { "min_sec": 20, "max_sec": 45, "target_sec": 32 },
   "allow_long_hold": true,
+  "edit_style": "clean",
   "max_clip_hold_sec": 4.5,
   "min_unique_clip_gap": 2,
   "render_budget_sec": 90,
@@ -170,11 +171,11 @@
     ]
   },
   "grade": {
-    "preset": "warm-cafe",
+    "preset": "clean",
     "lut_cube": null,
-    "eq": { "contrast": 1.06, "saturation": 1.08, "brightness": 0.02 },
-    "vignette": true,
-    "grain_strength": 2
+    "eq": { "contrast": 1.05, "saturation": 1.06, "brightness": 0 },
+    "vignette": false,
+    "grain_strength": 0
   },
   "music_rules": {
     "allow_custom_audio": true,

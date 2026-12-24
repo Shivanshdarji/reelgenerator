@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { ClipTag } from "./ai-director";
 import { hammingDistanceHex64, type ScoredMediaAsset } from "./media-scorer";
+import { bestWindow, signatureSimilarity, type MomentWindow } from "./moment-analyzer";
 import type { Recipe, RecipeSlot, TimelineEntry } from "./recipe-schema";
 import type { CreatorReelScript } from "./types";
 
@@ -23,6 +24,8 @@ export interface PlannedSlotAssignment {
   isDropBeat: boolean;
   look?: TimelineEntry["look"];
   fx?: TimelineEntry["fx"];
+  /** Gentle per-shot correction so neighbouring shots share exposure and white balance */
+  match?: { gamma: number; du: number; dv: number };
 }
 
 export interface PlannedReelBlueprint {
@@ -183,7 +186,8 @@ function ruleScore(rule: RecipeSlot["selection_rule"], a: ScoredMediaAsset): num
 
 /** Semantic fit from the AI tagger: right shot size and subject for this beat of the edit. */
 function tagScore(seg: PlanSegment, tag: ClipTag | undefined): number {
-  if (!tag) return 0;
+  // Taggers may only see part of a folder: an untagged clip counts as an ordinary one, not a bad one
+  if (!tag) return 28;
   let s = tag.quality * 40 - (tag.usable ? 0 : 150);
   const cue = seg.cue;
   if (cue && cue.shot !== "any") s += tag.shot === cue.shot ? 30 : -10;
@@ -193,6 +197,139 @@ function tagScore(seg: PlanSegment, tag: ClipTag | undefined): number {
   if (rule === "bright_establishing" && tag.shot === "wide") s += 20;
   if (rule === "subject_closeup" && tag.shot === "close") s += 20;
   return s;
+}
+
+/** A folder of video clips with nothing else to go on is B-roll: cut it clean unless told otherwise. */
+export function isBrollFolder(assets: ScoredMediaAsset[]): boolean {
+  const videos = assets.filter((a) => !a.isImage).length;
+  return videos >= 6 && videos / assets.length >= 0.6;
+}
+
+/** Shooting order. Falls back to input order when any clip has no capture time. */
+function byCaptureTime(assets: ScoredMediaAsset[]): ScoredMediaAsset[] {
+  const timed = assets.every((a) => a.capturedAtMs !== undefined);
+  return [...assets].sort((x, y) => (timed ? x.capturedAtMs! - y.capturedAtMs! : 0) || x.index - y.index);
+}
+
+interface StoryPick {
+  asset: ScoredMediaAsset;
+  window: MomentWindow | null;
+}
+
+/** A break in shooting this long means the event moved on to something else. */
+const CHAPTER_GAP_MS = 5 * 60_000;
+
+/** Source footage a clean cut needs: real-time speed plus a few spare frames. */
+const cleanNeed = (seg: PlanSegment) => seg.endSec - seg.startSec + 0.1;
+
+/**
+ * Clean B-roll cut: the strongest shot opens, then every other shot plays in the order it was filmed.
+ * Each clip appears once. Among all such orders, picks the one with the best footage and the least
+ * look-alike neighbours. Returns null when there is not enough footage for the given segments.
+ */
+function pickStory(
+  segments: PlanSegment[],
+  ordered: ScoredMediaAsset[],
+  tags?: Map<number, ClipTag>
+): StoryPick[] | null {
+  const value = (seg: PlanSegment, a: ScoredMediaAsset): { score: number; window: MomentWindow | null } | null => {
+    const need = cleanNeed(seg);
+    if (seg.slot.kind === "photo" ? !a.isImage : seg.slot.kind === "video" && a.isImage) return null;
+    if (!a.isImage && a.durationSec < need) return null;
+    const tag = tags?.get(a.index);
+    const window = bestWindow(a.moments, need, a.durationSec, [], tag?.bestSec);
+    if (!a.isImage && a.moments?.length && !window) return null;
+    const footage = window ? window.score * 160 + window.activity * 25 : a.qualityScore;
+    return { score: footage + tagScore(seg, tag), window };
+  };
+  // Shots filmed seconds apart show the same thing twice, even from another angle
+  const sameMoment = (a: ScoredMediaAsset, b: ScoredMediaAsset) => {
+    if (a.capturedAtMs === undefined || b.capturedAtMs === undefined) return 0;
+    const [x, y] = a.capturedAtMs <= b.capturedAtMs ? [a, b] : [b, a];
+    return y.capturedAtMs! - (x.capturedAtMs! + x.durationSec * 1000) < 45_000 ? 70 : 0;
+  };
+  const pairCost = (a: ScoredMediaAsset, b: ScoredMediaAsset) => {
+    const alike = signatureSimilarity(a.signature, b.signature);
+    const gapMs = (b.capturedAtMs ?? 0) - ((a.capturedAtMs ?? 0) + a.durationSec * 1000);
+    // Order is chronological, so a jump this long lands in a new part of the day: cover the whole event,
+    // unless it is the same framing again (one talk filmed three times is one beat of the story)
+    const newChapter = gapMs > CHAPTER_GAP_MS && alike < 0.6;
+    return Math.max(0, alike - 0.45) * 250 + sameMoment(a, b) - (newChapter ? 40 : 0);
+  };
+
+  let hook: (StoryPick & { score: number }) | null = null;
+  for (const a of ordered) {
+    const v = value(segments[0], a);
+    if (!v) continue;
+    const score = v.score + (v.window?.activity ?? 0) * 25;
+    if (!hook || score > hook.score) hook = { asset: a, window: v.window, score };
+  }
+  if (!hook) return null;
+  const opener = hook;
+
+  const body = segments.slice(1);
+  const pool = ordered.filter((a) => a.index !== opener.asset.index);
+  if (body.length === 0) return [opener];
+  if (pool.length < body.length) return null;
+
+  // best[i][j]: best total for body cuts 0..i with clip j on cut i
+  const vals = body.map((seg, i) =>
+    pool.map((a, j) => {
+      const v = value(seg, a);
+      if (!v) return null;
+      // End late in the day, so the reel closes where the event did
+      const closing = i === body.length - 1 ? (j / Math.max(1, pool.length - 1)) * 25 : 0;
+      return { ...v, score: v.score + closing - sameMoment(opener.asset, a) };
+    })
+  );
+  const best = body.map(() => new Array<number>(pool.length).fill(-Infinity));
+  const from = body.map(() => new Array<number>(pool.length).fill(-1));
+  for (let i = 0; i < body.length; i++) {
+    for (let j = i; j < pool.length; j++) {
+      const v = vals[i][j];
+      if (!v) continue;
+      if (i === 0) {
+        best[0][j] = v.score - pairCost(opener.asset, pool[j]);
+        continue;
+      }
+      for (let k = i - 1; k < j; k++) {
+        const total = best[i - 1][k] + v.score - pairCost(pool[k], pool[j]);
+        if (total > best[i][j]) {
+          best[i][j] = total;
+          from[i][j] = k;
+        }
+      }
+    }
+  }
+  const last = best[body.length - 1];
+  let j = last.indexOf(Math.max(...last));
+  if (last[j] === -Infinity) return null;
+  const picks: StoryPick[] = [];
+  for (let i = body.length - 1; i >= 0; i--) {
+    picks.unshift({ asset: pool[j], window: vals[i][j]!.window });
+    j = from[i][j];
+  }
+  return [opener, ...picks];
+}
+
+/** Nudge each shot part of the way to the reel's typical exposure and tint; never a full correction. */
+function matchShots(windows: Array<MomentWindow | null>): Array<PlannedSlotAssignment["match"]> {
+  const seen = windows.filter((w): w is MomentWindow => w !== null);
+  if (seen.length === 0) return windows.map(() => undefined);
+  const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+  const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
+  const luma = clamp(median(seen.map((w) => w.luma)), 0.42, 0.5);
+  const u = median(seen.map((w) => w.u));
+  const v = median(seen.map((w) => w.v));
+  return windows.map((w) => {
+    if (!w) return undefined;
+    const full = Math.log(clamp(w.luma, 0.05, 0.95)) / Math.log(luma);
+    return {
+      gamma: Number(clamp(1 + (full - 1) * 0.6, 0.88, 1.3).toFixed(3)),
+      du: Math.round(clamp((u - w.u) * 0.4, -4, 4)),
+      dv: Math.round(clamp((v - w.v) * 0.4, -4, 4)),
+    };
+  });
 }
 
 /** Start inside the clip: prefer the tagged best moment, else the middle; never reuse footage already shown. */
@@ -331,7 +468,12 @@ export function chooseRecipeForMedia(params: {
       }
     }
 
-    // 6. Clip count fit
+    // 6. A folder of plain B-roll wants a clean edit, not effects
+    if (recipe.edit_style === "clean" && !recipe.timeline && isBrollFolder(assets)) {
+      score += (combinedText.trim() ? 40 : 65) - (recipe.id === "clean-broll-v1" ? 0 : 10);
+    }
+
+    // 7. Clip count fit
     if (assets.length >= recipe.slots.length) {
       score += 6;
     }
@@ -397,13 +539,9 @@ export function planReelFromRecipe(params: {
     duplicateMap.set(i, root);
   }
 
-  const { segments, spikeSynced } = buildPlanSegments({
-    recipe,
-    targetDurationSec: recipe.duration.target_sec,
-    bpm,
-    spikesSec,
-    beatGridSec,
-  });
+  const segmentsFor = (targetDurationSec: number) =>
+    buildPlanSegments({ recipe, targetDurationSec, bpm, spikesSec, beatGridSec });
+  let { segments, spikeSynced } = segmentsFor(recipe.duration.target_sec);
 
   const rootOf = (idx: number) => duplicateMap.get(idx) ?? idx;
 
@@ -417,6 +555,29 @@ export function planReelFromRecipe(params: {
     const gap = prev ? a.capturedAtMs! - (prev.capturedAtMs! + prev.durationSec * 1000) : 0;
     sceneOf.set(a.index, (prev ? sceneOf.get(prev.index)! : 0) + (gap > 60_000 ? 1 : 0));
   });
+
+  // Clean edits never loop footage: with few clips the reel gets shorter instead.
+  let story: StoryPick[] | null = null;
+  if (recipe.edit_style === "clean") {
+    const distinct = byCaptureTime(assets).filter((a) => rootOf(a.index) === a.index);
+    const steady = distinct.filter(
+      (a) => tags?.get(a.index)?.usable !== false && (!a.moments || (bestWindow(a.moments, 1, a.durationSec)?.score ?? 0) >= 0.7)
+    );
+    const shortest = recipe.timeline ? recipe.duration.target_sec : recipe.duration.min_sec;
+    for (const pool of [steady, distinct]) {
+      for (let t = recipe.duration.target_sec; !story && t >= shortest; t -= 1) {
+        const plan = segmentsFor(t);
+        story = pickStory(plan.segments, pool, tags);
+        if (story) ({ segments, spikeSynced } = plan);
+      }
+    }
+    if (!story) {
+      warnings.push("Not enough distinct footage for a clean edit; some clips repeat.");
+      ({ segments, spikeSynced } = segmentsFor(shortest));
+    }
+  }
+  const matches = story ? matchShots(story.map((p) => p.window)) : [];
+
   const sceneUse = new Map<number, number>();
   const spentSec = (idx: number) => (usedRanges.get(idx) ?? []).reduce((acc, [a0, a1]) => acc + (a1 - a0), 0);
   const usage = new Map<number, number>();
@@ -430,7 +591,7 @@ export function planReelFromRecipe(params: {
     const startFrame = Math.round(seg.startSec * FPS);
     const frames = Math.max(6, Math.round(seg.endSec * FPS) - startFrame);
     const durationSec = Number((frames / FPS).toFixed(4));
-    const srcNeed = durationSec * SRC_RESERVE;
+    const srcNeed = story ? cleanNeed(seg) : durationSec * SRC_RESERVE;
 
     // ponytail: greedy per-cut pick; a global assignment solver if greedy starves late cuts
     const recentRoots = new Set(recentIndices.slice(-recipe.min_unique_clip_gap).map(rootOf));
@@ -441,10 +602,13 @@ export function planReelFromRecipe(params: {
     const recent = repeatOk ? new Set(recentIndices.slice(-1).map(rootOf)) : recentRoots;
     let asset = assets[0];
     let bestScore = -Infinity;
-    for (const a of assets) {
+    for (const a of story ? [story[i].asset] : assets) {
+      const steady = bestWindow(a.moments, Math.min(srcNeed, a.durationSec), a.durationSec, usedRanges.get(a.index));
       const score =
         ruleScore(seg.slot.selection_rule, a) +
         tagScore(seg, tags?.get(a.index)) -
+        // shaky or blurred footage reads as "high motion" to the quality score; charge for it here
+        (steady ? Math.max(0, 0.9 - steady.score) * 200 : 0) -
         (repeatOk ? 0 : (usage.get(rootOf(a.index)) ?? 0) * 18) -
         (recent.has(rootOf(a.index)) ? 500 : 0) -
         (sceneOf.has(a.index) ? (sceneUse.get(sceneOf.get(a.index)!) ?? 0) * 8 : 0) -
@@ -470,9 +634,12 @@ export function planReelFromRecipe(params: {
     recentIndices.push(asset.index);
 
     const tag = tags?.get(asset.index);
-    const preferStart = tag ? tag.bestSec - durationSec * 0.3 : i === 0 ? asset.bestStartSec : null;
+    const preferStart = tag?.bestSec !== undefined ? tag.bestSec - durationSec * 0.3 : i === 0 ? asset.bestStartSec : null;
     const ranges = usedRanges.get(asset.index) ?? [];
-    const inSec = pickInPoint(asset, srcNeed, ranges, preferStart);
+    const steady =
+      story?.[i].window ??
+      (i === 0 && !tag ? null : bestWindow(asset.moments, srcNeed, asset.durationSec, ranges, tag?.bestSec));
+    const inSec = steady ? steady.startSec : pickInPoint(asset, srcNeed, ranges, preferStart);
     ranges.push([inSec, inSec + srcNeed]);
     usedRanges.set(asset.index, ranges);
 
@@ -500,6 +667,7 @@ export function planReelFromRecipe(params: {
       isDropBeat: startSec <= dropTime && endSec >= dropTime,
       look: seg.cue?.look,
       fx: seg.cue?.fx,
+      match: matches[i],
     });
   }
   const accumSec = slots[slots.length - 1].endSec;

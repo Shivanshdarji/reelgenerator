@@ -579,6 +579,7 @@ function buildRecipe(
       max_sec: Math.min(90, Math.ceil(pacing.totalDurationSec * 1.3)),
       target_sec: Math.round(pacing.totalDurationSec),
     },
+    edit_style: "styled",
     allow_long_hold: pacing.maxCutDurationSec > 5,
     max_clip_hold_sec: Number(Math.min(12, Math.max(0.6, pacing.maxCutDurationSec * 1.1)).toFixed(1)),
     min_unique_clip_gap: Math.min(10, Math.max(1, Math.floor(slotCount / 3))),

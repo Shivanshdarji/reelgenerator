@@ -9,6 +9,7 @@
     "start": "next start -p 3001",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "build:desktop-engine": "esbuild src/engine/desktop-engine-entry.ts --bundle --platform=node --format=cjs --outfile=desktop/engine-bundle.cjs",
     "qa": "vitest run tests/qa-harness.test.ts"
   },
   "dependencies": {

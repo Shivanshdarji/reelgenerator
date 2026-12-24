@@ -55,8 +55,10 @@ export async function compileAndRenderRecipe(params: {
   // ponytail: smart technique selection from recipe personality
   const cleanBRoll = ["visual_beats_only", "none"].includes(recipe.text_templates.body_caption_source);
   const BROLL_SPEED = 1.15;
-  const useBRollSpeed = recipe.cut_pattern.mode === "beat-snapped" && recipe.cut_pattern.min_cut_sec < 1.5;
-  const useLensBlur = /cinematic|film|moody|golden/.test(recipe.grade.preset);
+  // Clean edits: real-time footage, hard cuts, no added camera moves on video, no cut sounds
+  const isClean = recipe.edit_style === "clean";
+  const useBRollSpeed = !isClean && recipe.cut_pattern.mode === "beat-snapped" && recipe.cut_pattern.min_cut_sec < 1.5;
+  const useLensBlur = !isClean && /cinematic|film|moody|golden/.test(recipe.grade.preset);
   const isTimeline = Boolean(recipe.timeline?.length);
   const slotsN = blueprint.slots.length;
 
@@ -84,7 +86,7 @@ export async function compileAndRenderRecipe(params: {
 
   const avgSegDur = blueprint.totalDurationSec / Math.max(1, slotsN);
   // Timeline recipes replay the reference's hard cuts. Pairwise xfade re-encodes the whole reel per cut, so cap it at 16 cuts.
-  const useXfade = !isTimeline && slotsN > 1 && slotsN <= 16 && xfadeSpecs.length > 0 && avgSegDur >= 0.52;
+  const useXfade = !isTimeline && !isClean && slotsN > 1 && slotsN <= 16 && xfadeSpecs.length > 0 && avgSegDur >= 0.52;
   // transDurs[i] is the overlap between segment i-1 and i. Segment i-1 renders that much longer,
   // so every cut still lands on its planned (beat) time instead of drifting earlier.
   const transSpecs = blueprint.slots.map((_, i) => (useXfade && i > 0 ? pickTransition(i) : null));
@@ -95,9 +97,12 @@ export async function compileAndRenderRecipe(params: {
   const segDurs = blueprint.slots.map((s, i) => s.durationSec + (transDurs[i + 1] ?? 0));
   const captionDuration = blueprint.totalDurationSec;
 
+  const rampFor = (slot: (typeof blueprint.slots)[number]) =>
+    isClean ? undefined : recipe.pacing.speed_ramps.find((r) => slot.slotId.startsWith(r.slot_id));
+
   // Source seconds consumed per output second, so sped-up segments still fill their full slot.
   const speedFactor = (slot: (typeof blueprint.slots)[number], i: number) => {
-    const ramp = recipe.pacing.speed_ramps.find((r) => slot.slotId.startsWith(r.slot_id));
+    const ramp = rampFor(slot);
     if (slot.isImage) return 1;
     if (ramp) return 1 / ramp.segments.reduce((acc, s) => acc + s.ratio / s.speed, 0);
     return useBRollSpeed && i > 0 && i < slotsN - 1 ? BROLL_SPEED : 1;
@@ -152,7 +157,9 @@ export async function compileAndRenderRecipe(params: {
 
     const bodyRef = recipe.effects.body.length > 0 ? [recipe.effects.body[i % recipe.effects.body.length]] : [];
     let effectRefs: EffectRef[];
-    if (slot.fx !== undefined) {
+    if (isClean && (slot.fx ?? "none") === "none") {
+      effectRefs = slot.isImage ? recipe.effects.photo_default : [];
+    } else if (slot.fx !== undefined) {
       // Timeline cue from the reference reel decides the treatment of this cut
       const base = slot.needsKenBurns ? recipe.effects.photo_default : bodyRef;
       effectRefs = slot.fx === "zoom" ? CUE_EFFECTS.zoom : [...base, ...CUE_EFFECTS[slot.fx]];
@@ -167,7 +174,17 @@ export async function compileAndRenderRecipe(params: {
     }
 
     const lookFilter = slot.look === "bw" ? "hue=s=0" : slot.look === "invert" ? "negate" : "";
+    const m = slot.match;
+    const matchFilter = m
+      ? [
+          Math.abs(m.gamma - 1) > 0.02 ? `eq=gamma=${m.gamma}` : "",
+          m.du || m.dv ? `lutyuv=u=clip(val+${m.du}\\,0\\,255):v=clip(val+${m.dv}\\,0\\,255)` : "",
+        ]
+          .filter(Boolean)
+          .join(",")
+      : "";
     const fxChain = [
+      matchFilter,
       ...effectRefs.map((ef) => PRIMITIVE_REGISTRY[ef.primitive]?.(ef.params, ctx) ?? ""),
       lookFilter,
     ]
@@ -176,7 +193,7 @@ export async function compileAndRenderRecipe(params: {
     // Hold the last frame if the source runs short, so every segment has exactly its planned frame count
     const hold = `tpad=stop_mode=clone:stop_duration=${outDur.toFixed(3)}`;
 
-    const ramp = recipe.pacing.speed_ramps.find((r) => slot.slotId.startsWith(r.slot_id));
+    const ramp = rampFor(slot);
     const segGraphParts: string[] = [];
     if (ramp && !slot.isImage) {
       segGraphParts.push(`${src}trim=start=0:end=${srcDur.toFixed(3)},setpts=PTS-STARTPTS[base]`);
@@ -550,7 +567,7 @@ export async function compileAndRenderRecipe(params: {
   );
 
   // Generate SFX events aligned to actual xfade cut midpoints (not blueprint start times)
-  const sfxEvents = isTimeline ? [] : planSfxEvents({
+  const sfxEvents = isTimeline || isClean ? [] : planSfxEvents({
     cutTimingsSec: actualCutTimes,
     spikesSec: actualCutTimes.filter((_, i) => i % 3 === 0),
     bpm: blueprint.bpm,

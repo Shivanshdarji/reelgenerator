@@ -72,9 +72,9 @@ __export(desktop_engine_entry_exports, {
   scoreLocalMedia: () => scoreLocalMedia
 });
 module.exports = __toCommonJS(desktop_engine_entry_exports);
-var import_promises3 = __toESM(require("node:fs/promises"));
-var import_node_os = __toESM(require("node:os"));
-var import_node_path5 = __toESM(require("node:path"));
+var import_promises4 = __toESM(require("node:fs/promises"));
+var import_node_os2 = __toESM(require("node:os"));
+var import_node_path6 = __toESM(require("node:path"));
 
 // src/engine/audio-analyzer.ts
 var import_node_child_process = require("node:child_process");
@@ -99,13 +99,13 @@ function __classPrivateFieldGet(receiver, state2, kind, f) {
 
 // node_modules/openai/internal/utils/uuid.mjs
 var uuid4 = function() {
-  const { crypto: crypto2 } = globalThis;
-  if (crypto2?.randomUUID) {
-    uuid4 = crypto2.randomUUID.bind(crypto2);
-    return crypto2.randomUUID();
+  const { crypto: crypto3 } = globalThis;
+  if (crypto3?.randomUUID) {
+    uuid4 = crypto3.randomUUID.bind(crypto3);
+    return crypto3.randomUUID();
   }
   const u8 = new Uint8Array(1);
-  const randomByte = crypto2 ? () => crypto2.getRandomValues(u8)[0] : () => Math.random() * 255 & 255;
+  const randomByte = crypto3 ? () => crypto3.getRandomValues(u8)[0] : () => Math.random() * 255 & 255;
   return "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) => (+c ^ randomByte() & 15 >> +c / 4).toString(16));
 };
 
@@ -797,9 +797,9 @@ var formatRequestDetails = (details) => {
     details.options = { ...details.options };
     delete details.options["headers"];
     if (details.options.path) {
-      const path7 = details.options.path;
-      const redacted = new URL(redactURL(new URL(path7, "https://redacted.invalid").href));
-      details.options.path = redacted.origin === "https://redacted.invalid" ? `${path7.startsWith("/") ? "/" : ""}${redacted.pathname.slice(1)}${redacted.search}` : redacted.href;
+      const path8 = details.options.path;
+      const redacted = new URL(redactURL(new URL(path8, "https://redacted.invalid").href));
+      details.options.path = redacted.origin === "https://redacted.invalid" ? `${path8.startsWith("/") ? "/" : ""}${redacted.pathname.slice(1)}${redacted.search}` : redacted.href;
     }
     if (details.options.query) {
       details.options.query = Object.fromEntries(Object.entries(details.options.query).map(([name, value]) => [
@@ -3555,8 +3555,8 @@ function getName(value, options) {
       return basename(url);
     }
   }
-  const path7 = "path" in value && value.path && String(value.path);
-  return path7 ? basename(path7) : void 0;
+  const path8 = "path" in value && value.path && String(value.path);
+  return path8 ? basename(path8) : void 0;
 }
 function basename(value) {
   return value.split(/[\\/]/).pop() || void 0;
@@ -3964,13 +3964,13 @@ function encodeURIPath(str) {
   return str.replace(/[^A-Za-z0-9\-._~!$&'()*+,;=:@]+/g, encodeURIComponent);
 }
 var EMPTY = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.create(null));
-var createPathTagFunction = (pathEncoder = encodeURIPath) => function path7(statics, ...params) {
+var createPathTagFunction = (pathEncoder = encodeURIPath) => function path8(statics, ...params) {
   if (statics.length === 1) {
     return statics[0];
   }
   let postPath = false;
   const invalidSegments = [];
-  let path8 = "";
+  let path9 = "";
   for (let index = 0; index < statics.length; index += 1) {
     if (index in statics) {
       const currentValue = statics[index];
@@ -3984,15 +3984,15 @@ var createPathTagFunction = (pathEncoder = encodeURIPath) => function path7(stat
       value.toString === Object.getPrototypeOf(Object.getPrototypeOf(value.hasOwnProperty ?? EMPTY) ?? EMPTY)?.toString)) {
         encoded = value + "";
         invalidSegments.push({
-          start: path8.length + currentValue.length,
+          start: path9.length + currentValue.length,
           length: encoded.length,
           error: `Value of type ${Object.prototype.toString.call(value).slice(8, -1)} is not a valid path parameter`
         });
       }
-      path8 += currentValue + (index === params.length ? "" : encoded);
+      path9 += currentValue + (index === params.length ? "" : encoded);
     }
   }
-  const pathOnly = path8.split(/[?#]/, 1)[0];
+  const pathOnly = path9.split(/[?#]/, 1)[0];
   const invalidSegmentPattern = /(?<=^|\/)(?:\.|%2e){1,2}(?=\/|$)/gi;
   let match;
   while ((match = invalidSegmentPattern.exec(pathOnly)) !== null) {
@@ -4014,10 +4014,10 @@ var createPathTagFunction = (pathEncoder = encodeURIPath) => function path7(stat
     }
     throw new OpenAIError(`Path parameters result in path with invalid segments:
 ${invalidSegments.map((e) => e.error).join("\n")}
-${path8}
+${path9}
 ${underline}`);
   }
-  return path8;
+  return path9;
 };
 var path = /* @__PURE__ */ createPathTagFunction(encodeURIPath);
 
@@ -13385,10 +13385,10 @@ var AgentFileUploadError = class extends OpenAIError {
     Object.defineProperty(this, "cause", { value: cause, configurable: true });
   }
 };
-function validateAgentFilePath(path7) {
-  const parts = path7.split("/");
+function validateAgentFilePath(path8) {
+  const parts = path8.split("/");
   const root = parts[2] ?? "";
-  if (!path7.startsWith("/workspace/") || path7.includes("\\") || path7.includes("\0") || parts.slice(1).some((part) => part === "" || part === "." || part === "..") || root === ".codex" || root === ".managed-agents" || root.startsWith(".managed-agents-") || path7 === "/workspace/outputs") {
+  if (!path8.startsWith("/workspace/") || path8.includes("\\") || path8.includes("\0") || parts.slice(1).some((part) => part === "" || part === "." || part === "..") || root === ".codex" || root === ".managed-agents" || root.startsWith(".managed-agents-") || path8 === "/workspace/outputs") {
     throw new OpenAIError("Agent files require a non-reserved absolute file path inside /workspace");
   }
 }
@@ -13399,10 +13399,10 @@ function preflight(files, options) {
     throw new OpenAIError("Do not reuse an Idempotency-Key across multiple file uploads");
   }
   const paths = { children: /* @__PURE__ */ new Map() };
-  for (const [path7] of entries) {
-    validateAgentFilePath(path7);
+  for (const [path8] of entries) {
+    validateAgentFilePath(path8);
     let node = paths;
-    for (const part of path7.split("/")) {
+    for (const part of path8.split("/")) {
       if (node.file) {
         throw new OpenAIError("Agent file destinations conflict");
       }
@@ -13430,10 +13430,10 @@ async function prepareAgentFiles(client, files, options) {
   }
   const prepared = { files: [], uploadedFiles: [] };
   try {
-    for (const [path7, file] of entries) {
+    for (const [path8, file] of entries) {
       const uploaded = await client.files.create({ file, purpose: "user_data" }, requestOptions);
       prepared.uploadedFiles.push(uploaded);
-      prepared.files.push({ type: "file_id", file_id: uploaded.id, path: path7 });
+      prepared.files.push({ type: "file_id", file_id: uploaded.id, path: path8 });
     }
     return prepared;
   } catch (error) {
@@ -14297,10 +14297,10 @@ var AgentResultArtifacts = class {
     __classPrivateFieldSet(this, _AgentResultArtifacts_turnID, result.turn_id, "f");
   }
   /** Find one immutable artifact by its exact hosted path, across all pages. */
-  async retrieve(path7, options) {
+  async retrieve(path8, options) {
     let selected;
     for await (const artifact of agentItems((after) => __classPrivateFieldGet(this, _AgentResultArtifacts_resource, "f").list(__classPrivateFieldGet(this, _AgentResultArtifacts_sessionID, "f"), {}, { ...options, query: { ...options?.query, after, environment_id: void 0 } }))) {
-      if (artifact.session_id === __classPrivateFieldGet(this, _AgentResultArtifacts_sessionID, "f") && artifact.turn_id === __classPrivateFieldGet(this, _AgentResultArtifacts_turnID, "f") && artifact.path === path7) {
+      if (artifact.session_id === __classPrivateFieldGet(this, _AgentResultArtifacts_sessionID, "f") && artifact.turn_id === __classPrivateFieldGet(this, _AgentResultArtifacts_turnID, "f") && artifact.path === path8) {
         if (selected) {
           throw new OpenAIError("Multiple artifacts match this result and path");
         }
@@ -14313,14 +14313,14 @@ var AgentResultArtifacts = class {
     return selected;
   }
   /** Return the native binary response for this result's exact artifact path. */
-  async content(path7, options) {
-    const artifact = await this.retrieve(path7, options);
+  async content(path8, options) {
+    const artifact = await this.retrieve(path8, options);
     return __classPrivateFieldGet(this, _AgentResultArtifacts_resource, "f").content(artifact.id, { session_id: __classPrivateFieldGet(this, _AgentResultArtifacts_sessionID, "f") }, options);
   }
   /** Stream bytes to a caller-chosen destination; the hosted path never selects a local path. */
   async download(params, options) {
-    const { path: path7, to } = params;
-    const artifact = await this.retrieve(path7, options);
+    const { path: path8, to } = params;
+    const artifact = await this.retrieve(path8, options);
     const response = await __classPrivateFieldGet(this, _AgentResultArtifacts_resource, "f").content(artifact.id, { session_id: __classPrivateFieldGet(this, _AgentResultArtifacts_sessionID, "f") }, options);
     if (!response.body) {
       throw new OpenAIError("Artifact response has no content stream");
@@ -19897,10 +19897,10 @@ var Images = class extends APIResource {
         if (value === null || typeof value !== "object" || Array.isArray(value))
           return value;
         return Object.fromEntries(Object.entries(value).map(([key, field]) => {
-          const selected = paths.filter((path7) => path7[0] === key);
-          if (field === null && selected.some((path7) => path7.length === 1))
+          const selected = paths.filter((path8) => path8[0] === key);
+          if (field === null && selected.some((path8) => path8.length === 1))
             return [key, void 0];
-          const children = selected.filter((path7) => path7.length > 1).map((path7) => path7.slice(1));
+          const children = selected.filter((path8) => path8.length > 1).map((path8) => path8.slice(1));
           return [key, children.length === 0 ? field : omitNulls(field, children)];
         }));
       };
@@ -24175,22 +24175,22 @@ var OpenAI = class {
     capture?.(cached);
     return true;
   }
-  buildURL(path7, query, defaultBaseURL) {
+  buildURL(path8, query, defaultBaseURL) {
     const baseURL = !__classPrivateFieldGet(this, _OpenAI_instances, "m", _OpenAI_baseURLOverridden).call(this) && defaultBaseURL || this.baseURL;
     let url;
     let baseQuery = {};
     let baseParams;
-    if (isAbsoluteURL(path7)) {
-      url = new URL(path7);
+    if (isAbsoluteURL(path8)) {
+      url = new URL(path8);
     } else if (baseURL.includes("?")) {
       const base = new URL(baseURL);
       baseParams = new URLSearchParams(base.search);
       baseQuery = Object.fromEntries(baseParams);
       base.search = "";
       base.hash = "";
-      url = new URL(base.toString() + (base.pathname.endsWith("/") && path7.startsWith("/") ? path7.slice(1) : path7));
+      url = new URL(base.toString() + (base.pathname.endsWith("/") && path8.startsWith("/") ? path8.slice(1) : path8));
     } else {
-      url = new URL(baseURL + (baseURL.endsWith("/") && path7.startsWith("/") ? path7.slice(1) : path7));
+      url = new URL(baseURL + (baseURL.endsWith("/") && path8.startsWith("/") ? path8.slice(1) : path8));
     }
     const defaultQuery = this.defaultQuery();
     const pathQuery = Object.fromEntries(url.searchParams);
@@ -24242,24 +24242,24 @@ var OpenAI = class {
    */
   async prepareRequest(request, { url, options }) {
   }
-  get(path7, opts) {
-    return this.methodRequest("get", path7, opts);
+  get(path8, opts) {
+    return this.methodRequest("get", path8, opts);
   }
-  post(path7, opts) {
-    return this.methodRequest("post", path7, opts);
+  post(path8, opts) {
+    return this.methodRequest("post", path8, opts);
   }
-  patch(path7, opts) {
-    return this.methodRequest("patch", path7, opts);
+  patch(path8, opts) {
+    return this.methodRequest("patch", path8, opts);
   }
-  put(path7, opts) {
-    return this.methodRequest("put", path7, opts);
+  put(path8, opts) {
+    return this.methodRequest("put", path8, opts);
   }
-  delete(path7, opts) {
-    return this.methodRequest("delete", path7, opts);
+  delete(path8, opts) {
+    return this.methodRequest("delete", path8, opts);
   }
-  methodRequest(method, path7, opts) {
+  methodRequest(method, path8, opts) {
     return this.request(Promise.resolve(opts).then((opts2) => {
-      return { method, path: path7, ...opts2 };
+      return { method, path: path8, ...opts2 };
     }));
   }
   request(options, remainingRetries = null) {
@@ -24634,8 +24634,8 @@ var OpenAI = class {
       startTime
     };
   }
-  getAPIList(path7, Page2, opts) {
-    return this.requestAPIList(Page2, opts && "then" in opts ? opts.then((opts2) => ({ method: "get", path: path7, ...opts2 })) : { method: "get", path: path7, ...opts });
+  getAPIList(path8, Page2, opts) {
+    return this.requestAPIList(Page2, opts && "then" in opts ? opts.then((opts2) => ({ method: "get", path: path8, ...opts2 })) : { method: "get", path: path8, ...opts });
   }
   requestAPIList(Page2, options) {
     const authentication = __classPrivateFieldGet(this, _OpenAI_x509Authentication, "f") ?? this._workloadIdentityAuth;
@@ -24790,8 +24790,8 @@ var OpenAI = class {
     }
     const x509ClientFetchOptions = x509Authentication ? snapshotX509RequestOptions(this.fetchOptions) : void 0;
     const x509RequestFetchOptions = x509Authentication ? snapshotX509RequestOptions(options.fetchOptions) : void 0;
-    const { method, path: path7, query, defaultBaseURL } = options;
-    const url = this.buildURL(path7, query, defaultBaseURL);
+    const { method, path: path8, query, defaultBaseURL } = options;
+    const url = this.buildURL(path8, query, defaultBaseURL);
     x509Authentication?.snapshotAPIURL(url);
     const explicitTimeout = "timeout" in options;
     if (explicitTimeout)
@@ -25448,14 +25448,14 @@ async function analyzeAudioSpikes(audioPath, maxSeconds = 35) {
     onset[i] = val;
     sumOnset += val;
   }
-  const mean = sumOnset / Math.max(1, frameCount);
+  const mean2 = sumOnset / Math.max(1, frameCount);
   let varSum = 0;
   for (let i = 0; i < frameCount; i += 1) {
-    const d = onset[i] - mean;
+    const d = onset[i] - mean2;
     varSum += d * d;
   }
   const std = Math.sqrt(varSum / Math.max(1, frameCount));
-  const threshold = mean + 1.05 * std;
+  const threshold = mean2 + 1.05 * std;
   const minGapFrames = 28;
   const spikesSec = [];
   let lastPeakFrame = -minGapFrames;
@@ -25514,11 +25514,207 @@ async function analyzeAudioSpikes(audioPath, maxSeconds = 35) {
 }
 
 // src/engine/media-scorer.ts
-var import_node_child_process2 = require("node:child_process");
+var import_node_child_process3 = require("node:child_process");
 var import_node_fs = require("node:fs");
+var import_node_path2 = __toESM(require("node:path"));
+
+// src/engine/moment-analyzer.ts
+var import_node_child_process2 = require("node:child_process");
+var import_node_crypto = __toESM(require("node:crypto"));
+var import_promises = __toESM(require("node:fs/promises"));
+var import_node_os = __toESM(require("node:os"));
 var import_node_path = __toESM(require("node:path"));
+var W = 180;
+var H = 320;
+var FRAME_BYTES = W * H * 3 / 2;
+var SAMPLE_FPS = 8;
+var STEP = 1 / SAMPLE_FPS;
+var MAX_SAMPLE_GAP = STEP * 1.6;
+var FULL_READ_SEC = 14;
+var PROBE_WINDOWS = 4;
+var PROBE_SEC = 3.6;
+var CACHE_DIR = import_node_path.default.join(import_node_os.default.tmpdir(), "reel-moments");
+var CACHE_VERSION = 1;
+function readFrames(filePath, startSec, lenSec) {
+  return new Promise((resolve) => {
+    const child = (0, import_node_child_process2.spawn)(process.env.FFMPEG_PATH || "ffmpeg", [
+      "-v",
+      "error",
+      "-threads",
+      "3",
+      "-skip_loop_filter",
+      "all",
+      "-ss",
+      startSec.toFixed(3),
+      "-t",
+      lenSec.toFixed(3),
+      "-i",
+      filePath,
+      "-an",
+      "-vf",
+      `fps=${SAMPLE_FPS},scale=${W}:${H}:force_original_aspect_ratio=increase:flags=area,crop=${W}:${H},format=yuv420p`,
+      "-f",
+      "rawvideo",
+      "-"
+    ]);
+    const chunks = [];
+    child.stdout.on("data", (c) => chunks.push(c));
+    child.stderr.resume();
+    child.on("error", () => resolve(Buffer.alloc(0)));
+    child.on("close", () => resolve(Buffer.concat(chunks)));
+  });
+}
+function mean(buf) {
+  let s = 0;
+  for (let i = 0; i < buf.length; i++) s += buf[i];
+  return s / buf.length;
+}
+function frameStats(frame, t) {
+  const y = frame.subarray(0, W * H);
+  const cols = new Float64Array(W);
+  const rows = new Float64Array(H);
+  let lap = 0;
+  let sq = 0;
+  for (let r = 0; r < H; r++) {
+    for (let c = 0; c < W; c++) {
+      const i = r * W + c;
+      const p = y[i];
+      cols[c] += p / H;
+      rows[r] += p / W;
+      sq += p * p;
+      if (r > 0 && c > 0 && r < H - 1 && c < W - 1) {
+        lap += Math.abs(4 * p - y[i - 1] - y[i + 1] - y[i - W] - y[i + W]);
+      }
+    }
+  }
+  const m = mean(y);
+  const std = Math.sqrt(Math.max(0, sq / (W * H) - m * m));
+  const quarter = W * H / 4;
+  return {
+    t,
+    blur: lap / (W * H) / (std + 8),
+    luma: m / 255,
+    u: mean(frame.subarray(W * H, W * H + quarter)),
+    v: mean(frame.subarray(W * H + quarter, W * H + 2 * quarter)),
+    cols,
+    rows,
+    y
+  };
+}
+function profileShift(a, b, maxShift) {
+  const cost = [];
+  for (let s = -maxShift; s <= maxShift; s++) {
+    let sum = 0;
+    let n = 0;
+    for (let i = Math.max(0, -s); i < Math.min(a.length, a.length - s); i++) {
+      sum += Math.abs(a[i] - b[i + s]);
+      n++;
+    }
+    cost.push(sum / n);
+  }
+  let k = 0;
+  for (let i = 1; i < cost.length; i++) if (cost[i] < cost[k]) k = i;
+  let sub = 0;
+  if (k > 0 && k < cost.length - 1) {
+    const den = cost[k - 1] - 2 * cost[k] + cost[k + 1];
+    if (den > 1e-6) sub = 0.5 * (cost[k - 1] - cost[k + 1]) / den;
+  }
+  return k - maxShift + sub;
+}
+function residualMotion(a, b, dx, dy) {
+  const sx = Math.round(dx);
+  const sy = Math.round(dy);
+  let sum = 0;
+  let n = 0;
+  for (let r = Math.max(0, -sy); r < Math.min(H, H - sy); r += 2) {
+    for (let c = Math.max(0, -sx); c < Math.min(W, W - sx); c += 2) {
+      sum += Math.abs(a[r * W + c] - b[(r + sy) * W + c + sx]);
+      n++;
+    }
+  }
+  return n > 0 ? sum / n : 0;
+}
+function signatureOf(y) {
+  const gw = 9;
+  const gh = 16;
+  const cell = W / gw;
+  const out = new Array(gw * gh).fill(0);
+  for (let r = 0; r < H; r++) {
+    for (let c = 0; c < W; c++) out[Math.floor(r / cell) * gw + Math.floor(c / cell)] += y[r * W + c];
+  }
+  const m = out.reduce((s, x) => s + x, 0) / out.length;
+  const norm = Math.sqrt(out.reduce((s, x) => s + (x - m) ** 2, 0)) || 1;
+  return out.map((x) => Number(((x - m) / norm).toFixed(4)));
+}
+async function analyzeMoments(filePath, durationSec) {
+  const st = await import_promises.default.stat(filePath);
+  const key = import_node_crypto.default.createHash("sha1").update(`moments${CACHE_VERSION}|${filePath}|${st.size}|${st.mtimeMs}`).digest("hex");
+  const cachePath = import_node_path.default.join(CACHE_DIR, `m-${key}.json`);
+  try {
+    return JSON.parse(await import_promises.default.readFile(cachePath, "utf8"));
+  } catch {
+  }
+  const result = await measureMoments(filePath, durationSec);
+  if (result.moments.length > 0) {
+    await import_promises.default.mkdir(CACHE_DIR, { recursive: true });
+    await import_promises.default.writeFile(cachePath, JSON.stringify(result), "utf8");
+  }
+  return result;
+}
+async function measureMoments(filePath, durationSec) {
+  const windows = durationSec <= FULL_READ_SEC ? [[0, durationSec]] : Array.from({ length: PROBE_WINDOWS }, (_, k) => [
+    1 + (durationSec - PROBE_SEC - 2) * k / (PROBE_WINDOWS - 1),
+    PROBE_SEC
+  ]);
+  const runs = [];
+  for (const [start, len] of windows) {
+    const raw = await readFrames(filePath, start, len);
+    const run = [];
+    for (let i = 0; (i + 1) * FRAME_BYTES <= raw.length; i++) {
+      run.push(frameStats(new Uint8Array(raw.subarray(i * FRAME_BYTES, (i + 1) * FRAME_BYTES)), start + i * STEP));
+    }
+    if (run.length >= 2) runs.push(run);
+  }
+  if (runs.length === 0) return { moments: [], signature: [] };
+  const blurs = runs.flat().map((f) => f.blur).sort((a, b) => a - b);
+  const sharpRef = blurs[Math.floor(blurs.length * 0.8)] || 1;
+  let best = null;
+  const moments = [];
+  for (const run of runs) {
+    const vel = run.map(
+      (f, i) => i === 0 ? null : {
+        x: profileShift(run[i - 1].cols, f.cols, 30),
+        y: profileShift(run[i - 1].rows, f.rows, 30)
+      }
+    );
+    vel[0] = vel[1];
+    run.forEach((f, i) => {
+      const v = vel[i];
+      const next = vel[Math.min(run.length - 1, i + 1)];
+      const speed = Math.hypot(v.x, v.y) / W * SAMPLE_FPS;
+      const jerk = Math.hypot(next.x - v.x, next.y - v.y) / W * SAMPLE_FPS;
+      const steady = 1 / (1 + (speed / 0.45) ** 2 + (jerk / 0.22) ** 2);
+      const sharp = Math.min(1, Math.max(0, (f.blur / sharpRef - 0.45) / 0.5));
+      const exposed = Math.min(1, Math.max(0, (f.luma - 0.06) / 0.2), Math.max(0, (0.95 - f.luma) / 0.2));
+      const activity = i === 0 ? 0 : Math.min(1, residualMotion(run[i - 1].y, f.y, v.x, v.y) / 12);
+      const q = steady * 0.45 + sharp * 0.25 + exposed * 0.2 + activity * 0.1;
+      if (!best || q > best.q) best = { q, frame: f };
+      moments.push({
+        t: Number(f.t.toFixed(3)),
+        q: Number(q.toFixed(3)),
+        activity: Number(activity.toFixed(3)),
+        luma: Number(f.luma.toFixed(3)),
+        u: Number(f.u.toFixed(1)),
+        v: Number(f.v.toFixed(1))
+      });
+    });
+  }
+  return { moments, signature: signatureOf(best.frame.y) };
+}
+
+// src/engine/media-scorer.ts
 function captureTimeMs(filePath) {
-  const m = import_node_path.default.basename(filePath).match(/(20\d{2})(\d{2})(\d{2})[_-]?(\d{2})(\d{2})(\d{2})/);
+  const m = import_node_path2.default.basename(filePath).match(/(20\d{2})(\d{2})(\d{2})[_-]?(\d{2})(\d{2})(\d{2})/);
   if (m) return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
   try {
     return (0, import_node_fs.statSync)(filePath).mtimeMs;
@@ -25529,7 +25725,7 @@ function captureTimeMs(filePath) {
 async function ffprobeMedia(filePath) {
   const ffprobeBin = process.env.FFPROBE_PATH || "ffprobe";
   return new Promise((resolve) => {
-    const child = (0, import_node_child_process2.spawn)(ffprobeBin, [
+    const child = (0, import_node_child_process3.spawn)(ffprobeBin, [
       "-v",
       "error",
       "-print_format",
@@ -25624,7 +25820,7 @@ async function sampleGrayFrames(filePath, isImage) {
     "-"
   ];
   const raw = await new Promise((resolve) => {
-    const child = (0, import_node_child_process2.spawn)(ffmpegBin, args);
+    const child = (0, import_node_child_process3.spawn)(ffmpegBin, args);
     const chunks = [];
     child.stdout.on("data", (c) => chunks.push(c));
     child.on("error", () => resolve(Buffer.alloc(0)));
@@ -25685,8 +25881,8 @@ function analyzeFrame64(frame) {
   return { sharpness, exposure, focusX, focusY, dhash64 };
 }
 async function scoreMediaAssets(filePaths) {
-  const results = [];
-  for (let i = 0; i < filePaths.length; i++) {
+  const results = new Array(filePaths.length);
+  const scoreOne = async (i) => {
     const filePath = filePaths[i];
     const probe = await ffprobeMedia(filePath);
     const isImage = /\.(jpe?g|png|webp|avif|bmp)$/i.test(filePath) || !probe.durationSec && probe.width > 0;
@@ -25738,10 +25934,11 @@ async function scoreMediaAssets(filePaths) {
         (sharpness * 0.42 + motion * 0.33 + exposureScore * 0.15 + orientationBonus) * 100
       )
     );
-    results.push({
+    const clip = isImage ? null : await analyzeMoments(filePath, durationSec);
+    results[i] = {
       index: i,
       filePath,
-      filename: import_node_path.default.basename(filePath),
+      filename: import_node_path2.default.basename(filePath),
       isImage,
       durationSec,
       width: probe.width,
@@ -25758,15 +25955,22 @@ async function scoreMediaAssets(filePaths) {
       cropFocusX: Number(focusX.toFixed(3)),
       cropFocusY: Number(focusY.toFixed(3)),
       dhash64,
-      capturedAtMs: captureTimeMs(filePath)
-    });
-  }
+      capturedAtMs: captureTimeMs(filePath),
+      ...clip && clip.moments.length > 0 ? clip : {}
+    };
+  };
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(3, filePaths.length) }, async () => {
+      while (next < filePaths.length) await scoreOne(next++);
+    })
+  );
   return results;
 }
 
 // src/engine/normalizer.ts
-var import_node_child_process3 = require("node:child_process");
-var import_node_path2 = __toESM(require("node:path"));
+var import_node_child_process4 = require("node:child_process");
+var import_node_path3 = __toESM(require("node:path"));
 
 // src/engine/encode-config.ts
 function getEncodeSettings() {
@@ -25800,7 +26004,7 @@ function getIntermediateEncodeSettings() {
 async function runFfmpegCommand(args, cwd) {
   const ffmpegBin = process.env.FFMPEG_PATH || "ffmpeg";
   await new Promise((resolve, reject) => {
-    const child = (0, import_node_child_process3.spawn)(ffmpegBin, args, { cwd });
+    const child = (0, import_node_child_process4.spawn)(ffmpegBin, args, { cwd });
     let stderr = "";
     child.stderr.on("data", (d) => {
       stderr += d.toString();
@@ -25855,7 +26059,7 @@ async function normalizeMediaInput(params) {
         String(cfg.fps),
         params.outputPath
       ],
-      import_node_path2.default.dirname(params.outputPath)
+      import_node_path3.default.dirname(params.outputPath)
     );
     return;
   }
@@ -25896,13 +26100,13 @@ async function normalizeMediaInput(params) {
       String(cfg.audioSampleRate),
       params.outputPath
     ],
-    import_node_path2.default.dirname(params.outputPath)
+    import_node_path3.default.dirname(params.outputPath)
   );
 }
 
 // src/engine/recipe-compiler.ts
-var import_promises2 = __toESM(require("node:fs/promises"));
-var import_node_path4 = __toESM(require("node:path"));
+var import_promises3 = __toESM(require("node:fs/promises"));
+var import_node_path5 = __toESM(require("node:path"));
 
 // src/engine/animated-captions.ts
 function formatAssTime(sec) {
@@ -26267,8 +26471,8 @@ ${events.join("\n")}
 }
 
 // src/engine/lut-generator.ts
-var import_promises = __toESM(require("node:fs/promises"));
-var import_node_path3 = __toESM(require("node:path"));
+var import_promises2 = __toESM(require("node:fs/promises"));
+var import_node_path4 = __toESM(require("node:path"));
 var LUT_SIZE = 17;
 function clamp01(v) {
   return Math.max(0, Math.min(1, v));
@@ -26471,9 +26675,9 @@ function generateCubeLut(preset) {
 }
 async function writeCubeLut(preset, workDir) {
   const filename = `grade-${preset}.cube`;
-  const filePath = import_node_path3.default.join(workDir, filename);
+  const filePath = import_node_path4.default.join(workDir, filename);
   const content = generateCubeLut(preset);
-  await import_promises.default.writeFile(filePath, content, "utf8");
+  await import_promises2.default.writeFile(filePath, content, "utf8");
   return filename;
 }
 function colorLookToLutPreset(look) {
@@ -26890,11 +27094,12 @@ async function compileAndRenderRecipe(params) {
   const cfg = getEncodeSettings();
   const intCfg = getIntermediateEncodeSettings();
   const { workDir, recipe, blueprint } = params;
-  await import_promises2.default.mkdir(workDir, { recursive: true });
+  await import_promises3.default.mkdir(workDir, { recursive: true });
   const cleanBRoll = ["visual_beats_only", "none"].includes(recipe.text_templates.body_caption_source);
   const BROLL_SPEED = 1.15;
-  const useBRollSpeed = recipe.cut_pattern.mode === "beat-snapped" && recipe.cut_pattern.min_cut_sec < 1.5;
-  const useLensBlur = /cinematic|film|moody|golden/.test(recipe.grade.preset);
+  const isClean = recipe.edit_style === "clean";
+  const useBRollSpeed = !isClean && recipe.cut_pattern.mode === "beat-snapped" && recipe.cut_pattern.min_cut_sec < 1.5;
+  const useLensBlur = !isClean && /cinematic|film|moody|golden/.test(recipe.grade.preset);
   const isTimeline = Boolean(recipe.timeline?.length);
   const slotsN = blueprint.slots.length;
   const xfadeSpecs = recipe.transition_set.filter((t) => t.type === "xfade");
@@ -26918,7 +27123,7 @@ async function compileAndRenderRecipe(params) {
     return transPool[idx];
   }
   const avgSegDur = blueprint.totalDurationSec / Math.max(1, slotsN);
-  const useXfade = !isTimeline && slotsN > 1 && slotsN <= 16 && xfadeSpecs.length > 0 && avgSegDur >= 0.52;
+  const useXfade = !isTimeline && !isClean && slotsN > 1 && slotsN <= 16 && xfadeSpecs.length > 0 && avgSegDur >= 0.52;
   const transSpecs = blueprint.slots.map((_, i) => useXfade && i > 0 ? pickTransition(i) : null);
   const transDurs = blueprint.slots.map((s, i) => {
     const spec = transSpecs[i];
@@ -26926,8 +27131,9 @@ async function compileAndRenderRecipe(params) {
   });
   const segDurs = blueprint.slots.map((s, i) => s.durationSec + (transDurs[i + 1] ?? 0));
   const captionDuration = blueprint.totalDurationSec;
+  const rampFor = (slot) => isClean ? void 0 : recipe.pacing.speed_ramps.find((r) => slot.slotId.startsWith(r.slot_id));
   const speedFactor = (slot, i) => {
-    const ramp = recipe.pacing.speed_ramps.find((r) => slot.slotId.startsWith(r.slot_id));
+    const ramp = rampFor(slot);
     if (slot.isImage) return 1;
     if (ramp) return 1 / ramp.segments.reduce((acc, s) => acc + s.ratio / s.speed, 0);
     return useBRollSpeed && i > 0 && i < slotsN - 1 ? BROLL_SPEED : 1;
@@ -26948,7 +27154,7 @@ async function compileAndRenderRecipe(params) {
   const normFiles = blueprint.slots.map((s) => `norm-img-${s.assetIndex}.mp4`);
   for (const [assetIndex, dur] of imageDur) {
     const slot = blueprint.slots.find((s) => s.assetIndex === assetIndex);
-    await normalizeMediaInput({ ...normInput(slot), outputPath: import_node_path4.default.join(workDir, `norm-img-${assetIndex}.mp4`), isImage: true, durationSec: dur });
+    await normalizeMediaInput({ ...normInput(slot), outputPath: import_node_path5.default.join(workDir, `norm-img-${assetIndex}.mp4`), isImage: true, durationSec: dur });
   }
   await params.onProgress?.(14, "Cutting footage...");
   const segNames = blueprint.slots.map((_, i) => `seg-${i}.mp4`);
@@ -26971,7 +27177,9 @@ async function compileAndRenderRecipe(params) {
     };
     const bodyRef = recipe.effects.body.length > 0 ? [recipe.effects.body[i % recipe.effects.body.length]] : [];
     let effectRefs;
-    if (slot.fx !== void 0) {
+    if (isClean && (slot.fx ?? "none") === "none") {
+      effectRefs = slot.isImage ? recipe.effects.photo_default : [];
+    } else if (slot.fx !== void 0) {
       const base = slot.needsKenBurns ? recipe.effects.photo_default : bodyRef;
       effectRefs = slot.fx === "zoom" ? CUE_EFFECTS.zoom : [...base, ...CUE_EFFECTS[slot.fx]];
     } else if (i === 0) {
@@ -26984,12 +27192,18 @@ async function compileAndRenderRecipe(params) {
       effectRefs = bodyRef;
     }
     const lookFilter = slot.look === "bw" ? "hue=s=0" : slot.look === "invert" ? "negate" : "";
+    const m = slot.match;
+    const matchFilter = m ? [
+      Math.abs(m.gamma - 1) > 0.02 ? `eq=gamma=${m.gamma}` : "",
+      m.du || m.dv ? `lutyuv=u=clip(val+${m.du}\\,0\\,255):v=clip(val+${m.dv}\\,0\\,255)` : ""
+    ].filter(Boolean).join(",") : "";
     const fxChain = [
+      matchFilter,
       ...effectRefs.map((ef) => PRIMITIVE_REGISTRY[ef.primitive]?.(ef.params, ctx) ?? ""),
       lookFilter
     ].filter(Boolean).join(",");
     const hold = `tpad=stop_mode=clone:stop_duration=${outDur.toFixed(3)}`;
-    const ramp = recipe.pacing.speed_ramps.find((r) => slot.slotId.startsWith(r.slot_id));
+    const ramp = rampFor(slot);
     const segGraphParts = [];
     if (ramp && !slot.isImage) {
       segGraphParts.push(`${src}trim=start=0:end=${srcDur.toFixed(3)},setpts=PTS-STARTPTS[base]`);
@@ -27012,8 +27226,8 @@ async function compileAndRenderRecipe(params) {
       segGraphParts.push(`${fullFilter}[vseg]`);
     }
     const segGraphFile = `seg-${i}.filtergraph.txt`;
-    await import_promises2.default.writeFile(
-      import_node_path4.default.join(workDir, segGraphFile),
+    await import_promises3.default.writeFile(
+      import_node_path5.default.join(workDir, segGraphFile),
       segGraphParts.join(";"),
       "utf8"
     );
@@ -27077,7 +27291,7 @@ async function compileAndRenderRecipe(params) {
     timedWords: params.timedWords
   });
   const assFile = "captions.ass";
-  await import_promises2.default.writeFile(import_node_path4.default.join(workDir, assFile), assText, "utf8");
+  await import_promises3.default.writeFile(import_node_path5.default.join(workDir, assFile), assText, "utf8");
   let finalVideoInput = segNames[0];
   let finalVideoDuration = blueprint.totalDurationSec;
   const actualCutTimes = [];
@@ -27125,8 +27339,8 @@ async function compileAndRenderRecipe(params) {
         actualCutTimes.push(xOffset + transDur / 2);
         const outPair = `join-${i}.mp4`;
         const pairGraph = `pair-${i}.filtergraph.txt`;
-        await import_promises2.default.writeFile(
-          import_node_path4.default.join(workDir, pairGraph),
+        await import_promises3.default.writeFile(
+          import_node_path5.default.join(workDir, pairGraph),
           `[0:v]fps=${cfg.fps},settb=AVTB,setsar=1,format=${cfg.pixFmt}[pa];[1:v]fps=${cfg.fps},settb=AVTB,setsar=1,format=${cfg.pixFmt}[pb];[pa][pb]xfade=transition=${spec.name}:duration=${transDur.toFixed(3)}:offset=${xOffset.toFixed(3)}[pv]`,
           "utf8"
         );
@@ -27165,7 +27379,7 @@ async function compileAndRenderRecipe(params) {
       finalVideoDuration = Number(currentDur.toFixed(3));
     } else {
       const concatTxt = segNames.map((f) => `file '${f}'`).join("\n") + "\n";
-      await import_promises2.default.writeFile(import_node_path4.default.join(workDir, "seg-concat.txt"), concatTxt, "utf8");
+      await import_promises3.default.writeFile(import_node_path5.default.join(workDir, "seg-concat.txt"), concatTxt, "utf8");
       await runFfmpegCommand(
         [
           "-y",
@@ -27210,7 +27424,7 @@ async function compileAndRenderRecipe(params) {
     const heroNormFile = "norm-hero.mp4";
     await normalizeMediaInput({
       ...normInput(hero),
-      outputPath: import_node_path4.default.join(workDir, heroNormFile),
+      outputPath: import_node_path5.default.join(workDir, heroNormFile),
       isImage: hero.isImage,
       seekStartSec: hero.isImage ? void 0 : hero.inSec,
       durationSec: Math.max(4.5, endSec - startSec + 0.5)
@@ -27275,7 +27489,7 @@ ${cfg.width} ${cfg.height}
         px[y * cfg.width + x] = Math.round(Math.min(1, Math.max(0, (d - innerR) / range)) * 255);
       }
     }
-    await import_promises2.default.writeFile(import_node_path4.default.join(workDir, maskFile), Buffer.concat([hdr, px]));
+    await import_promises3.default.writeFile(import_node_path5.default.join(workDir, maskFile), Buffer.concat([hdr, px]));
     const maskIdx = nextInputIdx++;
     ffmpegArgs.push("-stream_loop", "-1", "-i", maskFile);
     const dofIn = videoOutLabel;
@@ -27288,17 +27502,17 @@ ${cfg.width} ${cfg.height}
     videoOutLabel = "_ldof";
   }
   const gradeExpr = buildGradeFilterFragment(grade);
-  const fontsDirPath = import_node_path4.default.resolve(process.cwd(), "fonts");
+  const fontsDirPath = import_node_path5.default.resolve(process.cwd(), "fonts");
   let hasCustomFonts = false;
   try {
-    const fontEntries = await import_promises2.default.readdir(fontsDirPath);
+    const fontEntries = await import_promises3.default.readdir(fontsDirPath);
     const ttfFiles = fontEntries.filter((f) => /\.(ttf|otf)$/i.test(f));
     if (ttfFiles.length > 0) {
-      const workFonts = import_node_path4.default.join(workDir, "fonts");
-      await import_promises2.default.mkdir(workFonts, { recursive: true });
+      const workFonts = import_node_path5.default.join(workDir, "fonts");
+      await import_promises3.default.mkdir(workFonts, { recursive: true });
       await Promise.all(
         ttfFiles.map(
-          (f) => import_promises2.default.copyFile(import_node_path4.default.join(fontsDirPath, f), import_node_path4.default.join(workFonts, f))
+          (f) => import_promises3.default.copyFile(import_node_path5.default.join(fontsDirPath, f), import_node_path5.default.join(workFonts, f))
         )
       );
       hasCustomFonts = true;
@@ -27311,7 +27525,7 @@ ${cfg.width} ${cfg.height}
   filterLines.push(
     videoChain ? `[${videoOutLabel}]${videoChain},format=${cfg.pixFmt}[vout]` : `[${videoOutLabel}]format=${cfg.pixFmt}[vout]`
   );
-  const sfxEvents = isTimeline ? [] : planSfxEvents({
+  const sfxEvents = isTimeline || isClean ? [] : planSfxEvents({
     cutTimingsSec: actualCutTimes,
     spikesSec: actualCutTimes.filter((_, i) => i % 3 === 0),
     bpm: blueprint.bpm,
@@ -27322,16 +27536,16 @@ ${cfg.width} ${cfg.height}
   for (let si = 0; si < sfxEvents.length; si++) {
     const sfxBuf = synthesizeSfxEvent(sfxEvents[si]);
     const sfxName = `sfx-${si}.wav`;
-    await import_promises2.default.writeFile(import_node_path4.default.join(workDir, sfxName), Buffer.from(sfxBuf));
+    await import_promises3.default.writeFile(import_node_path5.default.join(workDir, sfxName), Buffer.from(sfxBuf));
     sfxPaths.push(sfxName);
   }
   const hasAudio = Boolean(params.audioPath);
   const audioInputIdx = nextInputIdx++;
   if (params.audioPath) {
-    const relAudio = import_node_path4.default.basename(params.audioPath);
-    const audioTarget = import_node_path4.default.join(workDir, relAudio);
-    if (import_node_path4.default.resolve(params.audioPath) !== import_node_path4.default.resolve(audioTarget)) {
-      await import_promises2.default.copyFile(params.audioPath, audioTarget);
+    const relAudio = import_node_path5.default.basename(params.audioPath);
+    const audioTarget = import_node_path5.default.join(workDir, relAudio);
+    if (import_node_path5.default.resolve(params.audioPath) !== import_node_path5.default.resolve(audioTarget)) {
+      await import_promises3.default.copyFile(params.audioPath, audioTarget);
     }
     const normAudioFile = "audio-norm.wav";
     await runFfmpegCommand(
@@ -27393,14 +27607,14 @@ ${cfg.width} ${cfg.height}
   }
   const finalGraphText = filterLines.join(";\n");
   const finalGraphFile = "final.filtergraph.txt";
-  const finalGraphPath = import_node_path4.default.join(workDir, finalGraphFile);
-  await import_promises2.default.writeFile(finalGraphPath, finalGraphText, "utf8");
+  const finalGraphPath = import_node_path5.default.join(workDir, finalGraphFile);
+  await import_promises3.default.writeFile(finalGraphPath, finalGraphText, "utf8");
   console.info(
     `[RecipeCompiler:${recipe.id}] Filtergraph (${finalGraphFile}):
 ${finalGraphText}`
   );
   await params.onProgress?.(82, "Encoding final 1080\xD71920 MP4...");
-  const localOut = import_node_path4.default.basename(params.outputPath);
+  const localOut = import_node_path5.default.basename(params.outputPath);
   ffmpegArgs.push("-filter_complex_script", finalGraphFile, "-map", "[vout]");
   if (hasAudio) {
     ffmpegArgs.push(
@@ -27435,10 +27649,10 @@ ${finalGraphText}`
     localOut
   );
   await runFfmpegCommand(ffmpegArgs, workDir);
-  const localOutFull = import_node_path4.default.join(workDir, localOut);
-  if (import_node_path4.default.resolve(localOutFull) !== import_node_path4.default.resolve(params.outputPath)) {
-    await import_promises2.default.mkdir(import_node_path4.default.dirname(params.outputPath), { recursive: true });
-    await import_promises2.default.copyFile(localOutFull, params.outputPath);
+  const localOutFull = import_node_path5.default.join(workDir, localOut);
+  if (import_node_path5.default.resolve(localOutFull) !== import_node_path5.default.resolve(params.outputPath)) {
+    await import_promises3.default.mkdir(import_node_path5.default.dirname(params.outputPath), { recursive: true });
+    await import_promises3.default.copyFile(localOutFull, params.outputPath);
   }
   await params.onProgress?.(100, "Complete");
   return {
@@ -27459,13 +27673,13 @@ async function scoreLocalMedia(filePaths) {
   return scoreMediaAssets(filePaths);
 }
 async function extractLocalThumbnails(assets) {
-  const workDir = await import_promises3.default.mkdtemp(import_node_path5.default.join(import_node_os.default.tmpdir(), "appdice-thumbs-"));
+  const workDir = await import_promises4.default.mkdtemp(import_node_path6.default.join(import_node_os2.default.tmpdir(), "appdice-thumbs-"));
   const thumbs = [];
   try {
     const limit2 = Math.min(15, assets.length);
     for (let i = 0; i < limit2; i++) {
       const a = assets[i];
-      const outJpg = import_node_path5.default.join(workDir, `t-${i}.jpg`);
+      const outJpg = import_node_path6.default.join(workDir, `t-${i}.jpg`);
       try {
         if (a.isImage) {
           await runFfmpegCommand(
@@ -27479,19 +27693,19 @@ async function extractLocalThumbnails(assets) {
             workDir
           );
         }
-        const b64 = (await import_promises3.default.readFile(outJpg)).toString("base64");
+        const b64 = (await import_promises4.default.readFile(outJpg)).toString("base64");
         thumbs.push({ index: a.index, b64 });
       } catch {
       }
     }
     return thumbs;
   } finally {
-    await import_promises3.default.rm(workDir, { recursive: true, force: true }).catch(() => {
+    await import_promises4.default.rm(workDir, { recursive: true, force: true }).catch(() => {
     });
   }
 }
 async function compileAndRenderLocalReel(params) {
-  const workDir = await import_promises3.default.mkdtemp(import_node_path5.default.join(import_node_os.default.tmpdir(), "appdice-compile-"));
+  const workDir = await import_promises4.default.mkdtemp(import_node_path6.default.join(import_node_os2.default.tmpdir(), "appdice-compile-"));
   try {
     return await compileAndRenderRecipe({
       workDir,
@@ -27502,7 +27716,7 @@ async function compileAndRenderLocalReel(params) {
       onProgress: params.onProgress
     });
   } finally {
-    await import_promises3.default.rm(workDir, { recursive: true, force: true }).catch(() => {
+    await import_promises4.default.rm(workDir, { recursive: true, force: true }).catch(() => {
     });
   }
 }

@@ -18,7 +18,8 @@ export interface ClipTag {
   subject: ShotSubject;
   quality: number;
   usable: boolean;
-  bestSec: number;
+  /** Only set when the tagger compared several frames of the clip */
+  bestSec?: number;
   note: string;
 }
 
@@ -39,7 +40,7 @@ Look at the frames (in time order) of ONE clip and reply with JSON only:
 {
  "shot": "wide" | "medium" | "close",
  "subject": "crowd" (audience seen as a mass) | "speaker" (someone presenting or addressing a room) | "stage" (stage, performance, ceremony, award handover) | "people" (a few people talking, candid moments) | "group" (posed group photo) | "activity" (hands-on work: laptops, coding, writing, building) | "product" (products, displays, banners, branding, signage) | "venue" (establishing shot of the space, decor, exterior) | "detail" (close detail: hands, objects, food, gear),
- "quality": 0..1 (sharp, well exposed, steady, well composed = high; blurry, shaky, dark, obstructed, tilted at floor = low),
+ "quality": 0..1 (sharp, well exposed, steady, well composed = high; blurry, shaky, dark, tilted at floor = low; someone's back or head filling the frame = 0.2 at most),
  "usable": false only if a pro editor would never use it (accidental recording, violent shake, black or blank, lens covered),
  "best_frame": index of the frame that makes the strongest shot,
  "note": "what is happening, max 12 words"
@@ -81,7 +82,7 @@ async function tagOne(client: OpenAI, model: string, a: ScoredMediaAsset): Promi
   const st = await fs.stat(a.filePath);
   const key = crypto
     .createHash("sha1")
-    .update(`${model}|${a.filePath}|${st.size}|${st.mtimeMs}`)
+    .update(`v2|${model}|${a.filePath}|${st.size}|${st.mtimeMs}`)
     .digest("hex");
   const cachePath = path.join(CACHE_DIR, `${key}.json`);
   try {

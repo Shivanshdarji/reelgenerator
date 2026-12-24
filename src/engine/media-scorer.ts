@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import path from "node:path";
+import { analyzeMoments, type Moment } from "./moment-analyzer";
 
 export type MediaOrientation = "vertical" | "horizontal" | "square";
 
@@ -33,6 +34,10 @@ export interface ScoredMediaAsset {
   dhash64: string;
   /** Recording start (ms since epoch) from a phone-style filename, else file mtime */
   capturedAtMs?: number;
+  /** Quality of each sampled instant, used to start cuts on steady, sharp footage (video only) */
+  moments?: Moment[];
+  /** Coarse picture of the best moment, to avoid putting look-alike shots next to each other */
+  signature?: number[];
 }
 
 function captureTimeMs(filePath: string): number | undefined {
@@ -282,9 +287,9 @@ export function hammingDistanceHex64(a: string, b: string): number {
 export async function scoreMediaAssets(
   filePaths: string[]
 ): Promise<ScoredMediaAsset[]> {
-  const results: ScoredMediaAsset[] = [];
+  const results = new Array<ScoredMediaAsset>(filePaths.length);
 
-  for (let i = 0; i < filePaths.length; i++) {
+  const scoreOne = async (i: number) => {
     const filePath = filePaths[i];
     const probe = await ffprobeMedia(filePath);
     const isImage =
@@ -364,7 +369,9 @@ export async function scoreMediaAssets(
       )
     );
 
-    results.push({
+    const clip = isImage ? null : await analyzeMoments(filePath, durationSec);
+
+    results[i] = {
       index: i,
       filePath,
       filename: path.basename(filePath),
@@ -385,8 +392,17 @@ export async function scoreMediaAssets(
       cropFocusY: Number(focusY.toFixed(3)),
       dhash64,
       capturedAtMs: captureTimeMs(filePath),
-    });
-  }
+      ...(clip && clip.moments.length > 0 ? clip : {}),
+    };
+  };
+
+  // ponytail: 3 clips at a time (each ffmpeg decodes on 3 threads); raise for bigger machines
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(3, filePaths.length) }, async () => {
+      while (next < filePaths.length) await scoreOne(next++);
+    })
+  );
 
   return results;
 }

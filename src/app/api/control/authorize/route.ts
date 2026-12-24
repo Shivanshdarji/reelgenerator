@@ -176,13 +176,11 @@ export async function POST(req: NextRequest) {
           clipTags = new Map<number, ClipTag>();
           thumbs.forEach((t, i) => {
             const c = parsed.clips?.[i];
-            const asset = assets.find((a) => a.index === t.index);
             clipTags!.set(t.index, {
               shot: (c?.shot as ClipTag["shot"]) || "any",
               subject: (c?.subject as ClipTag["subject"]) || "any",
               quality: typeof c?.quality === "number" ? c.quality : 0.75,
               usable: c?.usable ?? true,
-              bestSec: asset ? asset.durationSec * 0.35 : 0,
               note: "",
             });
           });

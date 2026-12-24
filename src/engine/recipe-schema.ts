@@ -174,6 +174,11 @@ export const RecipeSchema = z
         }
       }),
     allow_long_hold: z.boolean().default(false),
+    /**
+     * "clean" cuts B-roll the way a human editor would: shots in the order they happened, each clip
+     * used once, hard cuts, real-time speed, no added camera moves or cut sounds, matched exposure.
+     */
+    edit_style: z.enum(["styled", "clean"]).default("styled"),
     max_clip_hold_sec: z.number().min(0.6).max(12),
     min_unique_clip_gap: z.number().int().min(1).max(10),
     render_budget_sec: z.number().min(10).max(180).default(45),

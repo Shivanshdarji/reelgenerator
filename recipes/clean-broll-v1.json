@@ -1,0 +1,66 @@
+{
+  "id": "clean-broll-v1",
+  "name": "Clean B-Roll Edit",
+  "version": "1.0.0",
+  "lifespan": "evergreen",
+  "last_verified": "2026-12-24",
+  "niche_fit": ["event", "cafe", "brand", "travel", "workshop", "community"],
+  "aspect_ratio": "9:16",
+  "resolution": { "width": 1080, "height": 1920, "fps": 30 },
+  "duration": { "min_sec": 6, "max_sec": 30, "target_sec": 22 },
+  "allow_long_hold": false,
+  "max_clip_hold_sec": 3.4,
+  "min_unique_clip_gap": 2,
+  "render_budget_sec": 120,
+  "edit_style": "clean",
+  "slots": [
+    { "id": "opener", "kind": "video_or_photo", "min_duration_sec": 1.4, "max_duration_sec": 2.2, "selection_rule": "any_unique", "required": true },
+    { "id": "settle", "kind": "video_or_photo", "min_duration_sec": 2.0, "max_duration_sec": 2.8, "selection_rule": "bright_establishing", "required": true },
+    { "id": "beat_a", "kind": "video_or_photo", "min_duration_sec": 1.3, "max_duration_sec": 1.9, "selection_rule": "any_unique", "required": true },
+    { "id": "beat_b", "kind": "video_or_photo", "min_duration_sec": 1.1, "max_duration_sec": 1.6, "selection_rule": "subject_closeup", "required": true },
+    { "id": "breathe", "kind": "video_or_photo", "min_duration_sec": 1.8, "max_duration_sec": 2.6, "selection_rule": "any_unique", "required": true },
+    { "id": "closer", "kind": "video_or_photo", "min_duration_sec": 2.2, "max_duration_sec": 3.2, "selection_rule": "payoff_climax", "required": true }
+  ],
+  "cut_pattern": { "mode": "beat-snapped", "snap_tolerance_ms": 60, "drop_timestamp_ratio": 0.6, "min_cut_sec": 1.0, "max_cut_sec": 3.4 },
+  "pacing": { "speed_ramps": [], "slow_mo_allow_minterpolate": false },
+  "caption_style": {
+    "engine": "ass",
+    "preset": "clean",
+    "font_family": "Plus Jakarta Sans",
+    "font_size": 58,
+    "primary_hex": "#FFFFFF",
+    "accent_hex": "#FFFFFF",
+    "outline_px": 0,
+    "shadow_px": 2,
+    "safe_zone": { "top_px": 240, "bottom_px": 400, "right_px": 140, "left_px": 80 },
+    "min_contrast_ratio": 4.5
+  },
+  "transition_set": [{ "type": "xfade", "name": "fade", "duration_sec": 0.12 }],
+  "effects": {
+    "hook": [],
+    "drop": [],
+    "body": [],
+    "photo_default": [{ "primitive": "ken_burns", "params": { "zoom_end": 1.05 } }]
+  },
+  "grade": {
+    "preset": "clean",
+    "lut_cube": null,
+    "eq": { "contrast": 1.05, "saturation": 1.06, "brightness": 0 },
+    "vignette": false,
+    "grain_strength": 0
+  },
+  "music_rules": {
+    "allow_custom_audio": true,
+    "fallback_builtin_track": "indie-groove",
+    "loudnorm_lufs": -14,
+    "fade_in_sec": 0.05,
+    "fade_out_sec": 0.8,
+    "duck_under_voiceover_db": -10,
+    "export_sound_marker_when_muted": true
+  },
+  "text_templates": {
+    "hook_pattern": "{action_hook}",
+    "body_caption_source": "none",
+    "cta_pattern": "Follow {brand_handle}"
+  }
+}

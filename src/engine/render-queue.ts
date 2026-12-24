@@ -8,7 +8,7 @@ import { analyzeAudioSpikes, extractTimedWordsViaApi } from "./audio-analyzer";
 import { scoreMediaAssets } from "./media-scorer";
 import { tagClips } from "./ai-director";
 import { loadAllRecipes } from "./recipe-loader";
-import { chooseRecipeForMedia, planReelFromRecipe } from "./smart-planner";
+import { chooseRecipeForMedia, isBrollFolder, planReelFromRecipe } from "./smart-planner";
 import { compileAndRenderRecipe } from "./recipe-compiler";
 import { recordRecipeTelemetry } from "./recipe-telemetry";
 import type { ColorLook, MotionStyle } from "./motion-planner";
@@ -158,7 +158,9 @@ async function processNextInQueue() {
       const requested = recipes.find((r) => r.id === input.recipeId);
       // Only transcribe when the recipe captions speech; otherwise Whisper would burn song lyrics onto B-roll.
       const wantsSpeech =
-        !requested || requested.text_templates.body_caption_source === "whisper_or_visual_beats";
+        requested
+          ? requested.text_templates.body_caption_source === "whisper_or_visual_beats"
+          : !isBrollFolder(scored);
       const timedWords = resolvedAudioPath && wantsSpeech
         ? await extractTimedWordsViaApi({
             mediaPath: resolvedAudioPath,
