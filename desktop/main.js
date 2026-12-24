@@ -438,7 +438,10 @@ ipcMain.handle("reel:render-local", async (_event, payload) => {
     sendRenderProgress(18, `Scoring ${targetPaths.length} clips (sharpness, motion, HDR)...`);
     const assets = await engineBundle.scoreLocalMedia(targetPaths);
 
-    sendRenderProgress(28, "Analyzing music beats & transient spikes...");
+    sendRenderProgress(25, "Extracting lightweight clip previews for AI shot matching...");
+    const thumbnails = await engineBundle.extractLocalThumbnails(assets).catch(() => []);
+
+    sendRenderProgress(30, "Analyzing music beats & transient spikes...");
     const audioAnalysis = await engineBundle.analyzeLocalAudio(resolvedAudioPath).catch(() => null);
 
     sendUpdateStatus("Authorizing with Cloud Control Plane...");
@@ -462,6 +465,7 @@ ipcMain.handle("reel:render-local", async (_event, payload) => {
         bpm: audioAnalysis?.bpm ?? 120,
         spikesSec: audioAnalysis?.spikesSec ?? [],
         beatGridSec: audioAnalysis?.beatGridSec ?? [],
+        thumbnails,
         assets,
       }),
     });

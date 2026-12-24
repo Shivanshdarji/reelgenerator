@@ -326,26 +326,38 @@ async function analyzeVisualSignals(videoPath: string): Promise<VisualSignalSumm
   return { avgY, avgSat, avgU, avgV, flashCount, whipCount, bwCount, frames };
 }
 
+interface VisionCutAnnotation {
+  shot?: "wide" | "medium" | "close" | "any";
+  subject?: "crowd" | "speaker" | "stage" | "people" | "group" | "activity" | "product" | "venue" | "detail" | "any";
+  look?: "normal" | "bw" | "invert";
+  fx?: "none" | "whip" | "flash" | "zoom";
+}
+
 async function detectVisionStyleHints(
   videoPath: string,
   outputDir: string,
-  totalDuration: number
+  totalDuration: number,
+  starts: number[]
 ): Promise<{
   captionPreset?: "karaoke-pop" | "pop-in" | "clean" | "sticker-pill";
   accentHex?: string;
   hasTextHook?: boolean;
+  cuts?: VisionCutAnnotation[];
 } | null> {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) return null;
   try {
-    const sampleTimes = [0.4, totalDuration * 0.3, totalDuration * 0.65].map((t) =>
-      Math.max(0.1, Math.min(totalDuration - 0.1, t))
-    );
+    const segCount = Math.min(16, starts.length);
+    const sampleTimes = Array.from({ length: segCount }, (_, i) => {
+      const s = starts[i];
+      const e = starts[i + 1] ?? totalDuration;
+      return Math.max(0.08, Math.min(totalDuration - 0.08, (s + e) / 2));
+    });
     const images: Array<{ type: "image_url"; image_url: { url: string; detail: "low" } }> = [];
     for (let i = 0; i < sampleTimes.length; i++) {
       const imgPath = path.join(outputDir, `vision-${i}.jpg`);
       await runFfmpegCommand(
-        ["-y", "-v", "error", "-ss", sampleTimes[i].toFixed(2), "-i", videoPath, "-frames:v", "1", "-vf", "scale=360:-1", imgPath],
+        ["-y", "-v", "error", "-ss", sampleTimes[i].toFixed(2), "-i", videoPath, "-frames:v", "1", "-vf", "scale=240:-1", imgPath],
         outputDir
       );
       const b64 = (await fs.readFile(imgPath)).toString("base64");
@@ -354,7 +366,7 @@ async function detectVisionStyleHints(
     const client = new OpenAI({ apiKey });
     const resp = await client.chat.completions.create({
       model: "gpt-4o-mini",
-      max_tokens: 120,
+      max_tokens: 700,
       response_format: { type: "json_object" },
       messages: [
         {
@@ -362,7 +374,7 @@ async function detectVisionStyleHints(
           content: [
             {
               type: "text",
-              text: 'Analyze these 3 frames of a reference reel. Return JSON: {"captionPreset":"karaoke-pop"|"pop-in"|"clean"|"sticker-pill","accentHex":"#RRGGBB","hasTextHook":boolean}',
+              text: `Analyze these ${images.length} sequential cut frames from a reference reel. Return JSON: {"captionPreset":"karaoke-pop"|"pop-in"|"clean"|"sticker-pill","accentHex":"#RRGGBB","hasTextHook":boolean,"cuts":[{"shot":"wide"|"medium"|"close"|"any","subject":"crowd"|"speaker"|"stage"|"people"|"group"|"activity"|"product"|"venue"|"detail"|"any","look":"normal"|"bw"|"invert","fx":"none"|"whip"|"flash"|"zoom"}]} with 1 entry per frame.`,
             },
             ...images,
           ],
@@ -641,10 +653,17 @@ export async function extractBlueprint(opts: ExtractOptions): Promise<ExtractedB
 
   const transitions = analyzeTransitions(rawCuts);
 
-  await opts.onProgress?.(78, "Analyzing visual effects, flashes, & color grade...");
+  const starts = [0];
+  for (const c of rawCuts) {
+    if (c.timestampSec >= 0.3 && c.timestampSec - starts[starts.length - 1] >= 0.3) {
+      starts.push(Number(c.timestampSec.toFixed(3)));
+    }
+  }
+
+  await opts.onProgress?.(78, "Analyzing visual effects, flashes, & per-cut Vision shots...");
   const [signals, visionHints] = await Promise.all([
     analyzeVisualSignals(videoPath),
-    detectVisionStyleHints(videoPath, outputDir, totalDuration),
+    detectVisionStyleHints(videoPath, outputDir, totalDuration, starts),
   ]);
 
   await opts.onProgress?.(88, "Generating blueprint recipe...");
@@ -658,13 +677,9 @@ export async function extractBlueprint(opts: ExtractOptions): Promise<ExtractedB
     visionHints
   );
 
-  // Annotate each cut segment in the timeline with learned flash/whip/zoom & B&W/invert looks
-  const starts = [0];
-  for (const c of rawCuts) {
-    if (c.timestampSec >= 0.3 && c.timestampSec - starts[starts.length - 1] >= 0.3) {
-      starts.push(Number(c.timestampSec.toFixed(3)));
-    }
-  }
+  // Annotate each cut segment in the timeline with learned Vision shots + flash/whip/zoom & B&W/invert looks
+  const VALID_SHOTS = new Set(["wide", "medium", "close", "any"]);
+  const VALID_SUBJECTS = new Set(["crowd", "speaker", "stage", "people", "group", "activity", "product", "venue", "detail", "any"]);
   recipe.timeline = starts.map((t, idx) => {
     const nextT = starts[idx + 1] ?? totalDuration;
     const segDur = nextT - t;
@@ -676,14 +691,22 @@ export async function extractBlueprint(opts: ExtractOptions): Promise<ExtractedB
       ? segFrames.reduce((s, f) => s + f.satavg, 0) / segFrames.length
       : signals.avgSat;
 
+    const vCut = visionHints?.cuts?.[idx];
+    const shot = vCut?.shot && VALID_SHOTS.has(vCut.shot) ? vCut.shot : "any";
+    const subject = vCut?.subject && VALID_SUBJECTS.has(vCut.subject) ? vCut.subject : "any";
     const look: "normal" | "bw" | "invert" =
-      avgSegSat < 15 ? "bw" : minY < 22 && maxDif > 45 ? "invert" : "normal";
+      vCut?.look === "bw" || avgSegSat < 15
+        ? "bw"
+        : vCut?.look === "invert" || (minY < 22 && maxDif > 45)
+          ? "invert"
+          : "normal";
     let fx: "none" | "whip" | "flash" | "zoom" = "none";
-    if (maxY > 215 || maxDif > 42) fx = "flash";
+    if (vCut?.fx && vCut.fx !== "none") fx = vCut.fx;
+    else if (maxY > 215 || maxDif > 42) fx = "flash";
     else if (segDur < 0.65 || maxDif > 24) fx = "whip";
     else if (idx === 0 || maxDif > 12) fx = "zoom";
 
-    return { t, shot: "any", subject: "any", look, fx };
+    return { t, shot, subject, look, fx };
   });
   recipe.duration.target_sec = Number(totalDuration.toFixed(1));
 

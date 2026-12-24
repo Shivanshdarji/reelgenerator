@@ -68,6 +68,7 @@ var desktop_engine_entry_exports = {};
 __export(desktop_engine_entry_exports, {
   analyzeLocalAudio: () => analyzeLocalAudio,
   compileAndRenderLocalReel: () => compileAndRenderLocalReel,
+  extractLocalThumbnails: () => extractLocalThumbnails,
   scoreLocalMedia: () => scoreLocalMedia
 });
 module.exports = __toCommonJS(desktop_engine_entry_exports);
@@ -25763,6 +25764,142 @@ async function scoreMediaAssets(filePaths) {
   return results;
 }
 
+// src/engine/normalizer.ts
+var import_node_child_process3 = require("node:child_process");
+var import_node_path2 = __toESM(require("node:path"));
+
+// src/engine/encode-config.ts
+function getEncodeSettings() {
+  const envCrf = Number(process.env.REEL_ENCODE_CRF);
+  const crf = Number.isFinite(envCrf) && envCrf >= 14 && envCrf <= 28 ? envCrf : 19;
+  return {
+    width: 1080,
+    height: 1920,
+    fps: 30,
+    videoCodec: "libx264",
+    crf,
+    preset: process.env.REEL_ENCODE_PRESET || "medium",
+    pixFmt: "yuv420p",
+    audioCodec: "aac",
+    audioBitrate: "160k",
+    audioSampleRate: 48e3,
+    movflags: "+faststart"
+  };
+}
+function getIntermediateEncodeSettings() {
+  const useLossless = process.env.REEL_LOSSLESS_INTERMEDIATES !== "false";
+  return {
+    codec: "libx264",
+    crf: useLossless ? 0 : 6,
+    preset: "ultrafast",
+    pixFmt: "yuv420p"
+  };
+}
+
+// src/engine/normalizer.ts
+async function runFfmpegCommand(args, cwd) {
+  const ffmpegBin = process.env.FFMPEG_PATH || "ffmpeg";
+  await new Promise((resolve, reject) => {
+    const child = (0, import_node_child_process3.spawn)(ffmpegBin, args, { cwd });
+    let stderr = "";
+    child.stderr.on("data", (d) => {
+      stderr += d.toString();
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`ffmpeg failed (${code}): ${stderr.slice(-900)}`));
+    });
+  });
+}
+function buildScaleCropFilter(params) {
+  const cfg = getEncodeSettings();
+  const w = params.targetWidth ?? cfg.width;
+  const h = params.targetHeight ?? cfg.height;
+  const fx = Math.min(0.85, Math.max(0.15, params.cropFocusX ?? 0.5));
+  const fy = Math.min(0.85, Math.max(0.15, params.cropFocusY ?? 0.5));
+  const hdrPrefix = params.isHdr ? "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv," : "";
+  return `${hdrPrefix}scale=${w}:${h}:force_original_aspect_ratio=increase:flags=lanczos,crop=${w}:${h}:(iw-${w})*${fx.toFixed(3)}:(ih-${h})*${fy.toFixed(3)},setsar=1`;
+}
+async function normalizeMediaInput(params) {
+  const cfg = getEncodeSettings();
+  const scaleAndCrop = buildScaleCropFilter(params);
+  if (params.isImage) {
+    const dur = Math.max(1, params.durationSec ?? 4.5);
+    const exactFrames = Math.max(1, Math.round(dur * cfg.fps));
+    await runFfmpegCommand(
+      [
+        "-y",
+        "-v",
+        "error",
+        "-threads",
+        "2",
+        "-loop",
+        "1",
+        "-framerate",
+        String(cfg.fps),
+        "-i",
+        params.inputPath,
+        "-vf",
+        `${scaleAndCrop},format=yuv420p`,
+        "-frames:v",
+        String(exactFrames),
+        "-an",
+        "-c:v",
+        cfg.videoCodec,
+        "-preset",
+        "veryfast",
+        "-crf",
+        "18",
+        "-r",
+        String(cfg.fps),
+        params.outputPath
+      ],
+      import_node_path2.default.dirname(params.outputPath)
+    );
+    return;
+  }
+  const preSeekArgs = [];
+  if (typeof params.seekStartSec === "number" && params.seekStartSec > 0) {
+    preSeekArgs.push("-ss", params.seekStartSec.toFixed(3));
+  }
+  if (typeof params.durationSec === "number" && params.durationSec > 0) {
+    preSeekArgs.push("-t", (params.durationSec + 0.5).toFixed(3));
+  }
+  await runFfmpegCommand(
+    [
+      "-y",
+      "-v",
+      "error",
+      "-threads",
+      "2",
+      ...preSeekArgs,
+      "-i",
+      params.inputPath,
+      "-vf",
+      `${scaleAndCrop},fps=${cfg.fps},format=yuv420p`,
+      "-af",
+      `aresample=${cfg.audioSampleRate},aformat=sample_fmts=fltp:channel_layouts=stereo`,
+      "-c:v",
+      cfg.videoCodec,
+      "-preset",
+      "veryfast",
+      "-crf",
+      "18",
+      "-r",
+      String(cfg.fps),
+      "-c:a",
+      cfg.audioCodec,
+      "-b:a",
+      cfg.audioBitrate,
+      "-ar",
+      String(cfg.audioSampleRate),
+      params.outputPath
+    ],
+    import_node_path2.default.dirname(params.outputPath)
+  );
+}
+
 // src/engine/recipe-compiler.ts
 var import_promises2 = __toESM(require("node:fs/promises"));
 var import_node_path4 = __toESM(require("node:path"));
@@ -26129,37 +26266,9 @@ ${events.join("\n")}
 `;
 }
 
-// src/engine/encode-config.ts
-function getEncodeSettings() {
-  const envCrf = Number(process.env.REEL_ENCODE_CRF);
-  const crf = Number.isFinite(envCrf) && envCrf >= 14 && envCrf <= 28 ? envCrf : 19;
-  return {
-    width: 1080,
-    height: 1920,
-    fps: 30,
-    videoCodec: "libx264",
-    crf,
-    preset: process.env.REEL_ENCODE_PRESET || "medium",
-    pixFmt: "yuv420p",
-    audioCodec: "aac",
-    audioBitrate: "160k",
-    audioSampleRate: 48e3,
-    movflags: "+faststart"
-  };
-}
-function getIntermediateEncodeSettings() {
-  const useLossless = process.env.REEL_LOSSLESS_INTERMEDIATES !== "false";
-  return {
-    codec: "libx264",
-    crf: useLossless ? 0 : 6,
-    preset: "ultrafast",
-    pixFmt: "yuv420p"
-  };
-}
-
 // src/engine/lut-generator.ts
 var import_promises = __toESM(require("node:fs/promises"));
-var import_node_path2 = __toESM(require("node:path"));
+var import_node_path3 = __toESM(require("node:path"));
 var LUT_SIZE = 17;
 function clamp01(v) {
   return Math.max(0, Math.min(1, v));
@@ -26362,7 +26471,7 @@ function generateCubeLut(preset) {
 }
 async function writeCubeLut(preset, workDir) {
   const filename = `grade-${preset}.cube`;
-  const filePath = import_node_path2.default.join(workDir, filename);
+  const filePath = import_node_path3.default.join(workDir, filename);
   const content = generateCubeLut(preset);
   await import_promises.default.writeFile(filePath, content, "utf8");
   return filename;
@@ -26389,112 +26498,6 @@ function colorLookToLutPreset(look) {
   }
 }
 var ALL_LUT_PRESETS = Object.keys(LUT_PARAMS);
-
-// src/engine/normalizer.ts
-var import_node_child_process3 = require("node:child_process");
-var import_node_path3 = __toESM(require("node:path"));
-async function runFfmpegCommand(args, cwd) {
-  const ffmpegBin = process.env.FFMPEG_PATH || "ffmpeg";
-  await new Promise((resolve, reject) => {
-    const child = (0, import_node_child_process3.spawn)(ffmpegBin, args, { cwd });
-    let stderr = "";
-    child.stderr.on("data", (d) => {
-      stderr += d.toString();
-    });
-    child.on("error", reject);
-    child.on("close", (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`ffmpeg failed (${code}): ${stderr.slice(-900)}`));
-    });
-  });
-}
-function buildScaleCropFilter(params) {
-  const cfg = getEncodeSettings();
-  const w = params.targetWidth ?? cfg.width;
-  const h = params.targetHeight ?? cfg.height;
-  const fx = Math.min(0.85, Math.max(0.15, params.cropFocusX ?? 0.5));
-  const fy = Math.min(0.85, Math.max(0.15, params.cropFocusY ?? 0.5));
-  const hdrPrefix = params.isHdr ? "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv," : "";
-  return `${hdrPrefix}scale=${w}:${h}:force_original_aspect_ratio=increase:flags=lanczos,crop=${w}:${h}:(iw-${w})*${fx.toFixed(3)}:(ih-${h})*${fy.toFixed(3)},setsar=1`;
-}
-async function normalizeMediaInput(params) {
-  const cfg = getEncodeSettings();
-  const scaleAndCrop = buildScaleCropFilter(params);
-  if (params.isImage) {
-    const dur = Math.max(1, params.durationSec ?? 4.5);
-    const exactFrames = Math.max(1, Math.round(dur * cfg.fps));
-    await runFfmpegCommand(
-      [
-        "-y",
-        "-v",
-        "error",
-        "-threads",
-        "2",
-        "-loop",
-        "1",
-        "-framerate",
-        String(cfg.fps),
-        "-i",
-        params.inputPath,
-        "-vf",
-        `${scaleAndCrop},format=yuv420p`,
-        "-frames:v",
-        String(exactFrames),
-        "-an",
-        "-c:v",
-        cfg.videoCodec,
-        "-preset",
-        "veryfast",
-        "-crf",
-        "18",
-        "-r",
-        String(cfg.fps),
-        params.outputPath
-      ],
-      import_node_path3.default.dirname(params.outputPath)
-    );
-    return;
-  }
-  const preSeekArgs = [];
-  if (typeof params.seekStartSec === "number" && params.seekStartSec > 0) {
-    preSeekArgs.push("-ss", params.seekStartSec.toFixed(3));
-  }
-  if (typeof params.durationSec === "number" && params.durationSec > 0) {
-    preSeekArgs.push("-t", (params.durationSec + 0.5).toFixed(3));
-  }
-  await runFfmpegCommand(
-    [
-      "-y",
-      "-v",
-      "error",
-      "-threads",
-      "2",
-      ...preSeekArgs,
-      "-i",
-      params.inputPath,
-      "-vf",
-      `${scaleAndCrop},fps=${cfg.fps},format=yuv420p`,
-      "-af",
-      `aresample=${cfg.audioSampleRate},aformat=sample_fmts=fltp:channel_layouts=stereo`,
-      "-c:v",
-      cfg.videoCodec,
-      "-preset",
-      "veryfast",
-      "-crf",
-      "18",
-      "-r",
-      String(cfg.fps),
-      "-c:a",
-      cfg.audioCodec,
-      "-b:a",
-      cfg.audioBitrate,
-      "-ar",
-      String(cfg.audioSampleRate),
-      params.outputPath
-    ],
-    import_node_path3.default.dirname(params.outputPath)
-  );
-}
 
 // src/engine/primitives.ts
 var punchZoomPrimitive = (params, ctx) => {
@@ -27455,6 +27458,38 @@ async function analyzeLocalAudio(audioPath) {
 async function scoreLocalMedia(filePaths) {
   return scoreMediaAssets(filePaths);
 }
+async function extractLocalThumbnails(assets) {
+  const workDir = await import_promises3.default.mkdtemp(import_node_path5.default.join(import_node_os.default.tmpdir(), "appdice-thumbs-"));
+  const thumbs = [];
+  try {
+    const limit2 = Math.min(15, assets.length);
+    for (let i = 0; i < limit2; i++) {
+      const a = assets[i];
+      const outJpg = import_node_path5.default.join(workDir, `t-${i}.jpg`);
+      try {
+        if (a.isImage) {
+          await runFfmpegCommand(
+            ["-y", "-v", "error", "-i", a.filePath, "-frames:v", "1", "-vf", "scale=180:-1", outJpg],
+            workDir
+          );
+        } else {
+          const mid = Math.max(0.1, Math.min(a.durationSec - 0.1, a.durationSec * 0.4));
+          await runFfmpegCommand(
+            ["-y", "-v", "error", "-ss", mid.toFixed(2), "-i", a.filePath, "-frames:v", "1", "-vf", "scale=180:-1", outJpg],
+            workDir
+          );
+        }
+        const b64 = (await import_promises3.default.readFile(outJpg)).toString("base64");
+        thumbs.push({ index: a.index, b64 });
+      } catch {
+      }
+    }
+    return thumbs;
+  } finally {
+    await import_promises3.default.rm(workDir, { recursive: true, force: true }).catch(() => {
+    });
+  }
+}
 async function compileAndRenderLocalReel(params) {
   const workDir = await import_promises3.default.mkdtemp(import_node_path5.default.join(import_node_os.default.tmpdir(), "appdice-compile-"));
   try {
@@ -27475,5 +27510,6 @@ async function compileAndRenderLocalReel(params) {
 0 && (module.exports = {
   analyzeLocalAudio,
   compileAndRenderLocalReel,
+  extractLocalThumbnails,
   scoreLocalMedia
 });
