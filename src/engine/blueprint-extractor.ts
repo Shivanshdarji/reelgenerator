@@ -363,9 +363,14 @@ async function detectVisionStyleHints(
   if (!apiKey) return null;
   try {
     const segCount = Math.min(12, starts.length);
-    const sampleTimes = Array.from({ length: segCount }, (_, i) => {
-      const s = starts[i];
-      const e = starts[i + 1] ?? totalDuration;
+    const sampledIndices = Array.from({ length: segCount }, (_, i) =>
+      starts.length <= segCount
+        ? i
+        : Math.min(starts.length - 1, Math.round((i * (starts.length - 1)) / Math.max(1, segCount - 1)))
+    );
+    const sampleTimes = sampledIndices.map((cutIdx) => {
+      const s = starts[cutIdx];
+      const e = starts[cutIdx + 1] ?? totalDuration;
       return Math.max(0.08, Math.min(totalDuration - 0.15, (s + e) / 2));
     });
     const images: Array<{ type: "image_url"; image_url: { url: string; detail: "low" } }> = [];
@@ -412,8 +417,15 @@ async function detectVisionStyleHints(
         },
       ],
     });
-    const parsed = JSON.parse(resp.choices[0]?.message?.content || "{}");
-    return parsed as VisionManagerPlan;
+    const parsed = JSON.parse(resp.choices[0]?.message?.content || "{}") as VisionManagerPlan;
+    if (Array.isArray(parsed.cuts) && parsed.cuts.length > 0 && starts.length > sampledIndices.length) {
+      const mappedCuts: VisionCutAnnotation[] = [];
+      for (let i = 0; i < sampledIndices.length; i++) {
+        if (parsed.cuts[i]) mappedCuts[sampledIndices[i]] = parsed.cuts[i];
+      }
+      parsed.cuts = mappedCuts;
+    }
+    return parsed;
   } catch (err) {
     console.error("[VisionManager] OpenAI call failed:", err);
     return null;
@@ -825,10 +837,11 @@ export async function extractBlueprint(opts: ExtractOptions): Promise<ExtractedB
   recipe.timeline = starts.map((t, idx) => {
     const nextT = starts[idx + 1] ?? totalDuration;
     const segDur = nextT - t;
-    const segFrames = signals.frames.filter((f) => f.t >= t - 0.12 && f.t < nextT);
+    const segFrames = signals.frames.filter((f) => f.t >= t && f.t < nextT);
+    const interiorFrames = signals.frames.filter((f) => f.t >= t + 0.15 && f.t < nextT - 0.05);
     const maxY = segFrames.length ? Math.max(...segFrames.map((f) => f.yavg)) : signals.avgY;
     const minY = segFrames.length ? Math.min(...segFrames.map((f) => f.yavg)) : signals.avgY;
-    const maxDif = segFrames.length ? Math.max(...segFrames.map((f) => f.ydif)) : 0;
+    const maxDif = interiorFrames.length ? Math.max(...interiorFrames.map((f) => f.ydif)) : 0;
     const avgSegSat = segFrames.length
       ? segFrames.reduce((s, f) => s + f.satavg, 0) / segFrames.length
       : signals.avgSat;
