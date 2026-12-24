@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import OpenAI from "openai";
 import { analyzeAudioSpikes, type AudioAnalysisResult } from "./audio-analyzer";
 import { runFfmpegCommand } from "./normalizer";
 import type { Recipe } from "./recipe-schema";
@@ -233,13 +234,157 @@ function analyzeTransitions(
   };
 }
 
+// Analyze per-frame luminance, saturation, color balance, and motion/flash deltas via FFmpeg signalstats
+interface SignalFrame {
+  t: number;
+  yavg: number;
+  ydif: number;
+  satavg: number;
+  uavg: number;
+  vavg: number;
+}
+
+interface VisualSignalSummary {
+  avgY: number;
+  avgSat: number;
+  avgU: number;
+  avgV: number;
+  flashCount: number;
+  whipCount: number;
+  bwCount: number;
+  frames: SignalFrame[];
+}
+
+async function analyzeVisualSignals(videoPath: string): Promise<VisualSignalSummary> {
+  const ffmpegBin = process.env.FFMPEG_PATH || "ffmpeg";
+  const frames: SignalFrame[] = [];
+
+  await new Promise<void>((resolve) => {
+    const proc = spawn(ffmpegBin, [
+      "-v", "quiet",
+      "-i", videoPath,
+      "-vf", "fps=6,scale=320:-1,signalstats,metadata=print:file=-",
+      "-f", "null", "-",
+    ]);
+    let buf = "";
+    proc.stdout.on("data", (d: Buffer) => { buf += d.toString(); });
+    proc.on("close", () => {
+      let cur: Partial<SignalFrame> = {};
+      for (const line of buf.split(/\r?\n/)) {
+        const ptsMatch = line.match(/pts_time:([0-9.]+)/);
+        if (ptsMatch) {
+          if (typeof cur.t === "number" && typeof cur.yavg === "number") {
+            frames.push({
+              t: cur.t,
+              yavg: cur.yavg,
+              ydif: cur.ydif ?? 0,
+              satavg: cur.satavg ?? 40,
+              uavg: cur.uavg ?? 128,
+              vavg: cur.vavg ?? 128,
+            });
+          }
+          cur = { t: parseFloat(ptsMatch[1]) };
+          continue;
+        }
+        const kv = line.match(/lavfi\.signalstats\.([A-Z]+)=([0-9.-]+)/);
+        if (kv) {
+          const val = parseFloat(kv[2]);
+          if (kv[1] === "YAVG") cur.yavg = val;
+          else if (kv[1] === "YDIF") cur.ydif = val;
+          else if (kv[1] === "SATAVG") cur.satavg = val;
+          else if (kv[1] === "UAVG") cur.uavg = val;
+          else if (kv[1] === "VAVG") cur.vavg = val;
+        }
+      }
+      if (typeof cur.t === "number" && typeof cur.yavg === "number") {
+        frames.push({
+          t: cur.t,
+          yavg: cur.yavg,
+          ydif: cur.ydif ?? 0,
+          satavg: cur.satavg ?? 40,
+          uavg: cur.uavg ?? 128,
+          vavg: cur.vavg ?? 128,
+        });
+      }
+      resolve();
+    });
+    proc.on("error", () => resolve());
+  });
+
+  if (frames.length === 0) {
+    return { avgY: 120, avgSat: 45, avgU: 128, avgV: 128, flashCount: 0, whipCount: 0, bwCount: 0, frames: [] };
+  }
+
+  const avgY = frames.reduce((s, f) => s + f.yavg, 0) / frames.length;
+  const avgSat = frames.reduce((s, f) => s + f.satavg, 0) / frames.length;
+  const avgU = frames.reduce((s, f) => s + f.uavg, 0) / frames.length;
+  const avgV = frames.reduce((s, f) => s + f.vavg, 0) / frames.length;
+  const flashCount = frames.filter((f) => f.yavg > 215 || f.ydif > 42).length;
+  const whipCount = frames.filter((f) => f.ydif > 22 && f.ydif <= 42).length;
+  const bwCount = frames.filter((f) => f.satavg < 16).length;
+
+  return { avgY, avgSat, avgU, avgV, flashCount, whipCount, bwCount, frames };
+}
+
+async function detectVisionStyleHints(
+  videoPath: string,
+  outputDir: string,
+  totalDuration: number
+): Promise<{
+  captionPreset?: "karaoke-pop" | "pop-in" | "clean" | "sticker-pill";
+  accentHex?: string;
+  hasTextHook?: boolean;
+} | null> {
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!apiKey) return null;
+  try {
+    const sampleTimes = [0.4, totalDuration * 0.3, totalDuration * 0.65].map((t) =>
+      Math.max(0.1, Math.min(totalDuration - 0.1, t))
+    );
+    const images: Array<{ type: "image_url"; image_url: { url: string; detail: "low" } }> = [];
+    for (let i = 0; i < sampleTimes.length; i++) {
+      const imgPath = path.join(outputDir, `vision-${i}.jpg`);
+      await runFfmpegCommand(
+        ["-y", "-v", "error", "-ss", sampleTimes[i].toFixed(2), "-i", videoPath, "-frames:v", "1", "-vf", "scale=360:-1", imgPath],
+        outputDir
+      );
+      const b64 = (await fs.readFile(imgPath)).toString("base64");
+      images.push({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${b64}`, detail: "low" } });
+    }
+    const client = new OpenAI({ apiKey });
+    const resp = await client.chat.completions.create({
+      model: "gpt-4o-mini",
+      max_tokens: 120,
+      response_format: { type: "json_object" },
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: 'Analyze these 3 frames of a reference reel. Return JSON: {"captionPreset":"karaoke-pop"|"pop-in"|"clean"|"sticker-pill","accentHex":"#RRGGBB","hasTextHook":boolean}',
+            },
+            ...images,
+          ],
+        },
+      ],
+    });
+    const parsed = JSON.parse(resp.choices[0]?.message?.content || "{}");
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 // Generate a Recipe JSON from extracted analysis
 function buildRecipe(
   recipeId: string,
   pacing: PacingProfile,
   transitions: TransitionProfile,
   audio: AudioAnalysisResult | null,
-  beatSyncScore: number
+  beatSyncScore: number,
+  signals: VisualSignalSummary,
+  visionHints: { captionPreset?: "karaoke-pop" | "pop-in" | "clean" | "sticker-pill"; accentHex?: string } | null
 ): Recipe {
   const slotCount = Math.min(16, Math.max(2, pacing.cutCount + 1));
   const selectionRules: Recipe["slots"][0]["selection_rule"][] = [
@@ -263,22 +408,106 @@ function buildRecipe(
 
   const mode = beatSyncScore > 0.4 ? "beat-snapped" : pacing.mode;
 
-  // Choose transitions based on what reference reel uses
+  const isHighEnergy =
+    pacing.avgCutDurationSec < 0.85 ||
+    pacing.minCutDurationSec < 0.45 ||
+    signals.flashCount > 0 ||
+    signals.whipCount >= 2;
+  const isSmooth = pacing.avgCutDurationSec >= 1.5 && !isHighEnergy;
+
+  // Choose transitions based on reference reel's energy & cut sharpness
   const transitionSet: Recipe["transition_set"] = [];
-  if (transitions.hardCutRatio > 0.8) {
-    transitionSet.push({ type: "xfade", name: "fade", duration_sec: 0.15 });
-  } else if (transitions.hasDissolves) {
-    transitionSet.push({ type: "xfade", name: "dissolve", duration_sec: 0.4 });
-    transitionSet.push({ type: "xfade", name: "fade", duration_sec: 0.3 });
+  if (isHighEnergy) {
+    transitionSet.push({ type: "xfade", name: "zoomin", duration_sec: 0.16 });
+    transitionSet.push({ type: "xfade", name: "smoothleft", duration_sec: 0.18 });
+    transitionSet.push({ type: "xfade", name: "fadefast", duration_sec: 0.14 });
+    transitionSet.push({ type: "xfade", name: "wipeleft", duration_sec: 0.18 });
+  } else if (transitions.hasDissolves || isSmooth) {
+    transitionSet.push({ type: "xfade", name: "dissolve", duration_sec: 0.35 });
+    transitionSet.push({ type: "xfade", name: "smoothright", duration_sec: 0.3 });
+    transitionSet.push({ type: "xfade", name: "fade", duration_sec: 0.28 });
   } else {
-    transitionSet.push({ type: "xfade", name: "smoothleft", duration_sec: 0.35 });
-    transitionSet.push({ type: "xfade", name: "fade", duration_sec: 0.3 });
+    transitionSet.push({ type: "xfade", name: "smoothleft", duration_sec: 0.24 });
+    transitionSet.push({ type: "xfade", name: "zoomin", duration_sec: 0.22 });
+    transitionSet.push({ type: "xfade", name: "fade", duration_sec: 0.22 });
   }
 
-  // Grade preset based on average scene score (high contrast = punchy, low = cinematic)
-  const gradePreset = transitions.avgTransitionScore > 0.7
-    ? "punchy" : transitions.avgTransitionScore > 0.5
-    ? "warm-cafe" : "film";
+  // Real Color Grade derived from signalstats averages
+  let gradePreset: Recipe["grade"]["preset"] = "clean";
+  if (signals.avgSat < 26) gradePreset = "film";
+  else if (signals.avgV > 133 && signals.avgSat > 45) gradePreset = "warm-cafe";
+  else if (signals.avgU > 131 && signals.avgV < 129) gradePreset = "teal-orange";
+  else if (isHighEnergy || signals.avgSat > 55) gradePreset = "punchy";
+
+  const eqContrast = Number(Math.min(1.22, Math.max(0.98, isHighEnergy ? 1.12 : 1.05)).toFixed(2));
+  const eqSat = Number(Math.min(1.3, Math.max(0.85, 0.95 + (signals.avgSat - 35) / 140)).toFixed(2));
+  const eqBright = Number(Math.min(0.06, Math.max(-0.06, (signals.avgY - 125) / 1200)).toFixed(3));
+
+  // Learned Effects & Speed Ramps
+  const hookEffects: Recipe["effects"]["hook"] = isHighEnergy
+    ? [
+        { primitive: "punch_zoom", params: { start_scale: 1.0, end_scale: 1.14 } },
+        ...(signals.flashCount > 0 ? [{ primitive: "flash_cut" as const, params: {} }] : []),
+        { primitive: "whip_shake", params: { intensity: 7 } },
+      ]
+    : [
+        { primitive: "punch_zoom", params: { start_scale: 1.0, end_scale: 1.08 } },
+        { primitive: "soft_fade", params: {} },
+      ];
+
+  const dropEffects: Recipe["effects"]["drop"] = isHighEnergy
+    ? [
+        { primitive: "flash_cut", params: {} },
+        { primitive: "whip_shake", params: { intensity: 10 } },
+        { primitive: "beat_pump", params: {} },
+        ...(pacing.minCutDurationSec < 0.45 ? [{ primitive: "glitch_rgb" as const, params: {} }] : []),
+      ]
+    : [
+        { primitive: "beat_pump", params: {} },
+        { primitive: "punch_zoom", params: { start_scale: 1.0, end_scale: 1.1 } },
+      ];
+
+  const bodyEffects: Recipe["effects"]["body"] = isHighEnergy
+    ? [
+        { primitive: "punch_zoom", params: { start_scale: 1.0, end_scale: 1.09 } },
+        { primitive: "whip_shake", params: { intensity: 6 } },
+        { primitive: "punch_pull", params: { start_scale: 1.1, end_scale: 1.0 } },
+        { primitive: "motion_blur_hit", params: {} },
+      ]
+    : [
+        { primitive: "punch_zoom", params: { start_scale: 1.0, end_scale: 1.05 } },
+        { primitive: "drift_pan", params: { direction: "right", distance_px: 45 } },
+        { primitive: "drift_pan", params: { direction: "left", distance_px: 45 } },
+      ];
+
+  const speedRamps: Recipe["pacing"]["speed_ramps"] = [];
+  if (isHighEnergy && slots.length >= 2) {
+    speedRamps.push({
+      slot_id: "hook",
+      segments: [
+        { ratio: 0.4, speed: 1.35 },
+        { ratio: 0.6, speed: 0.75 },
+      ],
+    });
+    if (slots.some((s) => s.id === "segment_1")) {
+      speedRamps.push({
+        slot_id: "segment_1",
+        segments: [
+          { ratio: 0.35, speed: 1.5 },
+          { ratio: 0.35, speed: 0.65 },
+          { ratio: 0.3, speed: 1.2 },
+        ],
+      });
+    }
+  } else if (isSmooth && slots.some((s) => s.id === "segment_1")) {
+    speedRamps.push({
+      slot_id: "segment_1",
+      segments: [
+        { ratio: 0.45, speed: 1.15 },
+        { ratio: 0.55, speed: 0.7 },
+      ],
+    });
+  }
 
   return {
     id: recipeId,
@@ -308,14 +537,14 @@ function buildRecipe(
       max_cut_sec: Number(Math.min(12, Math.max(0.6, pacing.maxCutDurationSec * 1.1)).toFixed(1)),
       ...(mode === "fixed" ? { fixed_interval_sec: pacing.avgCutDurationSec } : {}),
     },
-    pacing: { speed_ramps: [], slow_mo_allow_minterpolate: false },
+    pacing: { speed_ramps: speedRamps, slow_mo_allow_minterpolate: false },
     caption_style: {
       engine: "ass",
-      preset: "clean",
+      preset: visionHints?.captionPreset ?? (isHighEnergy ? "karaoke-pop" : "clean"),
       font_family: "Inter",
-      font_size: 54,
+      font_size: isHighEnergy ? 60 : 54,
       primary_hex: "#FFFFFF",
-      accent_hex: "#FFD700",
+      accent_hex: visionHints?.accentHex || (isHighEnergy ? "#10B981" : "#FFD700"),
       outline_px: 3,
       shadow_px: 2,
       safe_zone: { top_px: 220, bottom_px: 480, right_px: 160, left_px: 60 },
@@ -323,20 +552,17 @@ function buildRecipe(
     },
     transition_set: transitionSet,
     effects: {
-      hook: [{ primitive: "punch_zoom", params: { start_scale: 1.0, end_scale: 1.08 } }],
-      drop: [{ primitive: "flash_cut", params: {} }],
-      body: [
-        { primitive: "punch_zoom", params: { start_scale: 1.0, end_scale: 1.04 } },
-        { primitive: "drift_pan", params: { direction: "right", distance_px: 40 } },
-      ],
+      hook: hookEffects,
+      drop: dropEffects,
+      body: bodyEffects,
       photo_default: [{ primitive: "ken_burns", params: { scale: 1.12 } }],
     },
     grade: {
       preset: gradePreset,
       lut_cube: null,
-      eq: { contrast: 1.06, saturation: 1.08, brightness: 0 },
+      eq: { contrast: eqContrast, saturation: eqSat, brightness: eqBright },
       vignette: true,
-      grain_strength: gradePreset === "film" ? 3 : 0,
+      grain_strength: gradePreset === "film" ? 4 : isHighEnergy ? 2 : 0,
     },
     music_rules: {
       allow_custom_audio: true,
@@ -415,17 +641,50 @@ export async function extractBlueprint(opts: ExtractOptions): Promise<ExtractedB
 
   const transitions = analyzeTransitions(rawCuts);
 
-  await opts.onProgress?.(85, "Generating recipe...");
-  const recipe = buildRecipe(recipeId, pacing, transitions, audio, beatSyncScore);
-  // Replay the reference's own cut rhythm; flash/whip frames under 0.3s apart collapse into one cut.
-  // Shot/look/fx stay "any"/"normal"/"none" until someone (or an AI pass) annotates them.
+  await opts.onProgress?.(78, "Analyzing visual effects, flashes, & color grade...");
+  const [signals, visionHints] = await Promise.all([
+    analyzeVisualSignals(videoPath),
+    detectVisionStyleHints(videoPath, outputDir, totalDuration),
+  ]);
+
+  await opts.onProgress?.(88, "Generating blueprint recipe...");
+  const recipe = buildRecipe(
+    recipeId,
+    pacing,
+    transitions,
+    audio,
+    beatSyncScore,
+    signals,
+    visionHints
+  );
+
+  // Annotate each cut segment in the timeline with learned flash/whip/zoom & B&W/invert looks
   const starts = [0];
   for (const c of rawCuts) {
     if (c.timestampSec >= 0.3 && c.timestampSec - starts[starts.length - 1] >= 0.3) {
       starts.push(Number(c.timestampSec.toFixed(3)));
     }
   }
-  recipe.timeline = starts.map((t) => ({ t, shot: "any", subject: "any", look: "normal", fx: "none" }));
+  recipe.timeline = starts.map((t, idx) => {
+    const nextT = starts[idx + 1] ?? totalDuration;
+    const segDur = nextT - t;
+    const segFrames = signals.frames.filter((f) => f.t >= t - 0.12 && f.t < nextT);
+    const maxY = segFrames.length ? Math.max(...segFrames.map((f) => f.yavg)) : signals.avgY;
+    const minY = segFrames.length ? Math.min(...segFrames.map((f) => f.yavg)) : signals.avgY;
+    const maxDif = segFrames.length ? Math.max(...segFrames.map((f) => f.ydif)) : 0;
+    const avgSegSat = segFrames.length
+      ? segFrames.reduce((s, f) => s + f.satavg, 0) / segFrames.length
+      : signals.avgSat;
+
+    const look: "normal" | "bw" | "invert" =
+      avgSegSat < 15 ? "bw" : minY < 22 && maxDif > 45 ? "invert" : "normal";
+    let fx: "none" | "whip" | "flash" | "zoom" = "none";
+    if (maxY > 215 || maxDif > 42) fx = "flash";
+    else if (segDur < 0.65 || maxDif > 24) fx = "whip";
+    else if (idx === 0 || maxDif > 12) fx = "zoom";
+
+    return { t, shot: "any", subject: "any", look, fx };
+  });
   recipe.duration.target_sec = Number(totalDuration.toFixed(1));
 
   // Write recipe to output dir
