@@ -417,6 +417,24 @@ ipcMain.handle("reel:render-local", async (_event, payload) => {
       return { ok: false, error: "No video or photo files found in the selected folder." };
     }
 
+    let tempAudioDir = null;
+    if (!resolvedAudioPath && payload.defaultAudioUrl) {
+      try {
+        sendRenderProgress(14, "Loading template default audio...");
+        const resp = await fetch(payload.defaultAudioUrl);
+        if (resp.ok) {
+          tempAudioDir = await fs.mkdtemp(path.join(os.tmpdir(), "appdice-ref-audio-"));
+          const refMp4 = path.join(tempAudioDir, "ref.mp4");
+          const refM4a = path.join(tempAudioDir, "ref-audio.m4a");
+          await fs.writeFile(refMp4, Buffer.from(await resp.arrayBuffer()));
+          await execFileAsync("ffmpeg", ["-y", "-v", "error", "-i", refMp4, "-vn", "-c:a", "aac", refM4a]);
+          resolvedAudioPath = refM4a;
+        }
+      } catch {
+        // Fallback to silent/built-in if reference reel has no audio stream
+      }
+    }
+
     sendRenderProgress(18, `Scoring ${targetPaths.length} clips (sharpness, motion, HDR)...`);
     const assets = await engineBundle.scoreLocalMedia(targetPaths);
 
@@ -495,6 +513,9 @@ ipcMain.handle("reel:render-local", async (_event, payload) => {
       }),
     }).catch(() => {});
 
+    if (tempAudioDir) {
+      await fs.rm(tempAudioDir, { recursive: true, force: true }).catch(() => {});
+    }
     sendRenderProgress(100, "Reel generated!");
     const previewUrl = `http://127.0.0.1:${previewPort}/${encodeURIComponent(path.basename(outPath))}`;
     return {

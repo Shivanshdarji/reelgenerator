@@ -45,6 +45,7 @@ interface DesktopBridge {
     localVideoPaths: string[];
     folderPath?: string;
     localAudioPath?: string | null;
+    defaultAudioUrl?: string;
     builtinTrackId?: string;
     brandName: string;
     hook: string;
@@ -614,11 +615,16 @@ export function CreatorStudio() {
       });
       window.localStorage.setItem("appdice_desktop_license", licenseKey.trim());
       try {
+        const selectedTpl = recipes.find((r) => r.id === recipeId);
+        const defaultAudioUrl = selectedTpl?.previewUrl
+          ? `${window.location.origin}${selectedTpl.previewUrl}`
+          : undefined;
         const res = await desktopBridge.renderLocalReel({
           licenseKey: licenseKey.trim(),
           localVideoPaths: localPaths,
           folderPath: cleanFolder || undefined,
           localAudioPath: cleanMusic || localAudioPath,
+          defaultAudioUrl,
           builtinTrackId: cleanMusic || localAudioPath ? undefined : builtinTrackId,
           brandName,
           hook,
@@ -642,7 +648,6 @@ export function CreatorStudio() {
         setDesktopStatus(
           `Rendered locally -> ${res.outputPath}${res.quota ? ` (Quota: ${res.quota.used}/${res.quota.limit})` : ""}`
         );
-        const selectedTpl = recipes.find((r) => r.id === recipeId);
         setJob({
           id: `local_${Date.now()}`,
           status: "COMPLETED",
@@ -1441,14 +1446,14 @@ export function CreatorStudio() {
 
                   <div>
                     <label className="mb-1.5 block text-[11px] font-medium text-zinc-300">
-                      Music file path (beats sync cuts — drop .mp3/.wav in footage folder, or paste path here)
+                      Music file path (defaults to template&apos;s audio — or browse/paste custom .mp3/.wav)
                     </label>
                     <div className="flex gap-2">
                       <input
                         type="text"
                         value={musicPath}
                         onChange={(e) => setMusicPath(e.target.value)}
-                        placeholder="C:\Users\you\music\track.mp3  (or put audio file in footage folder)"
+                        placeholder="Default: Template Reel Audio (or paste/browse custom track)"
                         className="flex-1 rounded-lg border border-white/10 bg-[#0c0c0f] px-3 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-emerald-400/50 focus:outline-none"
                       />
                       {desktopBridge?.pickAudioFile && (

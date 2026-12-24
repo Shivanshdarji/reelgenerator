@@ -71,6 +71,15 @@ export async function POST(req: NextRequest) {
       const audioFile = entries.find(f => isAudio(f));
       if (audioFile) {
         resolvedMusic = path.join(folderPath, audioFile);
+      } else if (recipeId) {
+        const safeId = recipeId.replace(/[^a-zA-Z0-9_-]/g, "");
+        const tplPreview = path.resolve(process.cwd(), "storage", "previews", `${safeId}.mp4`);
+        try {
+          await fs.access(tplPreview);
+          resolvedMusic = tplPreview;
+        } catch {
+          // no preview audio fallback
+        }
       }
     }
 
