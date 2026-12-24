@@ -100,10 +100,12 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ blueprint }, { status: 201 });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to save blueprint" },
-      { status: 400 }
-    );
+    console.error("[POST /api/blueprints] Error:", err);
+    const msg =
+      err instanceof Error && err.message.trim()
+        ? err.message
+        : String(err || "Failed to save blueprint");
+    return NextResponse.json({ error: msg }, { status: 400 });
   } finally {
     if (tmpDir) {
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
